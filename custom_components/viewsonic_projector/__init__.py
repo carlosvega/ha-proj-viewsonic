@@ -4,6 +4,7 @@ from homeassistant.config_entries import ConfigEntry # type: ignore
 from homeassistant.core import HomeAssistant # type: ignore
 
 from .const import DOMAIN
+from .media_player import ViewSonicProjector
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -11,7 +12,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     """Set up ViewSonic Projector from a config entry."""
     
     def_data_dict = {
-        "projector": None,
+        "projector": ViewSonicProjector(hass, config_entry),
         "connection": None
     }
     _LOGGER.debug(f'Entry ID: {config_entry.entry_id}')
@@ -21,6 +22,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     # Ensure async_forward_entry_setup is awaited
     await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor"])
 
+    config_entry.async_on_unload(config_entry.add_update_listener(async_reload_entry))
     return True
 
 async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
@@ -32,3 +34,6 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
         hass.data[DOMAIN].pop(config_entry.entry_id, None)
 
     return unload_ok
+
+async def async_reload_entry(hass, entry):
+    await hass.config_entries.async_reload(entry.entry_id)
