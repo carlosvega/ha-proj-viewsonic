@@ -235,8 +235,11 @@ class ViewSonicProjector(MediaPlayerEntity):
             return None
 
         try:
+            started = time.monotonic()
+            _LOGGER.debug('TX %s', command.hex(' '))
             self._sock.sendall(command)
             response = self._sock.recv(1024)
+            _LOGGER.debug('RX %s elapsed_ms=%.1f', response.hex(' '), (time.monotonic()-started)*1000)
             if not response:
                 self._close_socket()
                 return None
