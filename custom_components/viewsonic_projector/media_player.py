@@ -1,15 +1,16 @@
 import socket
 import logging
-import voluptuous as vol # type: ignore
 import asyncio
 import time
+from homeassistant.exceptions import HomeAssistantError
+from datetime import timedelta
 from homeassistant.components.media_player import MediaPlayerEntity # type: ignore
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature, MediaPlayerState # type: ignore
-import homeassistant.helpers.config_validation as cv # type: ignore
 from homeassistant.helpers.entity import DeviceInfo # type: ignore
 from .const import DOMAIN, CMD_LIST, STATUS_LIST, CONF_HOST, CONF_NAME, SOURCE_STATES, PROJECTOR_MODELS, INTERVALS
 
 _LOGGER = logging.getLogger(__name__)
+SCAN_INTERVAL = timedelta(seconds=INTERVALS['update'])
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     projector = hass.data[DOMAIN][config_entry.entry_id]["projector"]
@@ -32,8 +33,6 @@ class ViewSonicProjector(MediaPlayerEntity):
     
         self._max_vol = 20
         self._connection_est = None
-        self._timeouts = 0
-        self._max_timeouts = 5
 
         self._state_change = None
         self._state_change_start = None
@@ -42,6 +41,7 @@ class ViewSonicProjector(MediaPlayerEntity):
         self._sock = None
         self._command_lock = asyncio.Lock()
         self._round_robin = 0
+        self._last_poll = None
 
     @property
     def name(self):
@@ -96,13 +96,13 @@ class ViewSonicProjector(MediaPlayerEntity):
         return rtn
 
     async def async_turn_on(self):
-        await self._send_command(CMD_LIST['pwr_on'])
+        await self._execute_command(CMD_LIST['pwr_on'])
         self._attr_state = MediaPlayerState.ON
         self._state_change = 'on'
         self._state_change_start = time.time()
     
     async def async_turn_off(self):
-        await self._send_command(CMD_LIST['pwr_off'])
+        await self._execute_command(CMD_LIST['pwr_off'])
         self._attr_state = MediaPlayerState.OFF
         self._state_change = 'off'
         self._state_change_start = time.time()
@@ -112,19 +112,26 @@ class ViewSonicProjector(MediaPlayerEntity):
         # convert volume to command level
         cmd_vol = round(max(0.0, min(1.0, volume)) * self._max_vol)
         cmd_string = CMD_LIST['vol_set'] + bytes([cmd_vol, cmd_vol + 137])
-        await self._send_command(cmd_string)
-        self._attr_volume_level = volume
+        await self._execute_command(cmd_string)
+        self._attr_volume_level = cmd_vol / self._max_vol
 
     async def async_mute_volume(self, mute: bool):
-        await self._send_command(CMD_LIST['mute_on' if mute else 'mute_off'])
+        await self._execute_command(CMD_LIST['mute_on' if mute else 'mute_off'])
         self._attr_is_volume_muted = mute
     
     async def async_select_source(self, source: str):
-        await self._send_command(CMD_LIST[f'src_{source}'])
+        if source not in self._attr_source_list or f'src_{source}' not in CMD_LIST:
+            raise HomeAssistantError(f'Unsupported input: {source}')
+        await self._execute_command(CMD_LIST[f'src_{source}'])
         self._attr_source = source
     
     async def async_update(self, now=None):
         """Poll the projector for updates."""
+
+        now = time.monotonic()
+        if self._reduce_traffic and self._last_poll is not None and now - self._last_poll < INTERVALS["slow_update"]:
+            return
+        self._last_poll = now
 
         # Get the power state
         await self.async_update_power()
@@ -150,7 +157,10 @@ class ViewSonicProjector(MediaPlayerEntity):
         
         # update connection binary sensor
         if self.hass and self.hass.data[DOMAIN][self._entry_id]["connection"] is not None:
-            await self.hass.data[DOMAIN][self._entry_id]["connection"].async_update()
+            connection = self.hass.data[DOMAIN][self._entry_id]["connection"]
+            await connection.async_update()
+            if connection.hass is not None:
+                connection.async_write_ha_state()
 
     async def async_update_source(self):
         source_status = await self._send_command(CMD_LIST['src?'])  # Query projector source status
@@ -217,8 +227,6 @@ class ViewSonicProjector(MediaPlayerEntity):
                 _LOGGER.error(f'Failed to connect to projector: {e}')
                 self._sock = None
                 self._connection_est = None
-        else:
-            _LOGGER.info(f'Socket already open - {self._connection_est}')
     
     def _send_command_sync(self, command):
         """Send a command using the persistent connection."""
@@ -229,22 +237,19 @@ class ViewSonicProjector(MediaPlayerEntity):
         try:
             self._sock.sendall(command)
             response = self._sock.recv(1024)
-            self._timeouts = 0
-            return response
-        except Exception as e:
-            if str(e) == 'timed out':
-                _LOGGER.warning(f'Command ({self._bytes_to_readable_string(command)}) timed out')
-                self._timeouts += 1
-                if self._timeouts > self._max_timeouts:
-                    _LOGGER.error(f'Maximum Timeouts Encounters. Reestablish connection.')
-                    self._close_socket()
-                    self._connection_est = None
-            else:
-                _LOGGER.error(f'Socket error on command ({self._bytes_to_readable_string(command)}): {e}')
+            if not response:
                 self._close_socket()
-                self._connection_est = None
-            
+                return None
+            return response
+        except OSError as err:
+            _LOGGER.warning('Projector command failed: %s', err)
+            self._close_socket()
             return None
+
+    async def _execute_command(self, command):
+        response = await self._send_command(command)
+        if self._process_response(response) != 'cmd_ack':
+            raise HomeAssistantError('Projector did not acknowledge the command')
 
     async def _send_command(self, command):
         async with self._command_lock:
