@@ -20,7 +20,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     hass.data[DOMAIN].setdefault(config_entry.entry_id, def_data_dict)
 
     # Ensure async_forward_entry_setup is awaited
-    await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor"])
+    await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor", "select", "button", "sensor", "switch"])
 
     config_entry.async_on_unload(config_entry.add_update_listener(async_reload_entry))
     return True
@@ -28,7 +28,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     
-    unload_ok = await hass.config_entries.async_unload_platforms(config_entry, ["media_player", "binary_sensor"])
+    unload_ok = await hass.config_entries.async_unload_platforms(config_entry, ["media_player", "binary_sensor", "select", "button", "sensor", "switch"])
     
     if unload_ok:
         hass.data[DOMAIN].pop(config_entry.entry_id, None)
