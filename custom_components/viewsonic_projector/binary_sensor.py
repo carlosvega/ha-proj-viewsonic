@@ -1,6 +1,4 @@
 from homeassistant.components.binary_sensor import BinarySensorEntity # type: ignore
-from homeassistant.helpers.entity import Entity # type: ignore
-from homeassistant.helpers.update_coordinator import CoordinatorEntity # type: ignore
 
 from .const import DOMAIN
 
@@ -21,6 +19,10 @@ class ProjectorConnectionSensor(BinarySensorEntity):
         self._attr_device_class = "connectivity"  # Shows a network connection icon
         self._attr_unique_id = f"{projector.unique_id}_connection"
         self._attr_is_on = None
+
+    @property
+    def device_info(self):
+        return self._projector.device_info
 
     @property
     def is_on(self):
