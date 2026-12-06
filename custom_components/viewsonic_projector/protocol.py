@@ -1,0 +1,28 @@
+"""Documented V1.5 wire commands; model support must be verified."""
+def write(group, code, value):
+    body = bytes([0x14,0,4,0,0x34,group,code,value])
+    return b'\x06'+body+bytes([sum(body)%256])
+
+def query(group, code):
+    body = bytes([0x14,0,5,0,0x34,0,0,group,code])
+    return b'\x07'+body+bytes([sum(body)%256])
+
+def decode(response, size=1, signed=False):
+    if not response or len(response)!=8+size:
+        return None
+    if response[:3]!=b'\x05\x14\x00' or response[3]!=size+2 or response[4:7]!=b'\x00\x00\x00':
+        return None
+    if sum(response[1:-1])%256 != response[-1]:
+        return None
+    return int.from_bytes(response[7:-1], 'little', signed=signed)
+
+# Read and write mappings differ for HDR.
+MODES = {
+    "Lamp mode": (0x11,0x10,{"Normal":0,"Eco":1,"Dynamic Eco":2,"SuperEco":3}),
+    "Picture mode": (0x12,0x0B,{"Brightest":0,"Movie":1,"Standard":4,"Gaming":18,"Sports":17,"User1":24,"User2":25}),
+    "Aspect ratio": (0x12,0x04,{"Auto":0,"4:3":2,"16:9":3,"16:10":4,"Native":9}),
+    "Color temperature": (0x12,0x08,{"Warm":0,"Normal":1,"Neutral":2,"Cool":3}),
+    "HDR": (0x12,0x39,{"Auto":0,"SDR":1}),
+}
+LEVELS = {"Brightness":(0x12,3,2,False),"Contrast":(0x12,2,2,True),"Sharpness":(0x12,14,2,False),"Vertical keystone":(0x12,10,1,True),"Horizontal keystone":(0x11,49,1,True)}
+KEYS = {"menu":15,"exit":19,"up":11,"down":12,"left":13,"right":14,"source":4,"enter":21,"auto":8,"return":39}
