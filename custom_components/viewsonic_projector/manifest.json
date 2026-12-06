@@ -1,13 +1,15 @@
 {
     "domain": "viewsonic_projector",
     "name": "ViewSonic Projector",
-    "codeowners": ["@nfeuerhelm"],
+    "codeowners": [
+        "@nfeuerhelm"
+    ],
     "config_flow": true,
     "dependencies": [],
-    "documentation": "https://github.com/nfeuerhelm/ha-proj-viewsonic",
+    "documentation": "https://github.com/carlosvega/ha-proj-viewsonic",
     "integration_type": "device",
     "iot_class": "local_polling",
-    "issue_tracker": "https://github.com/nfeuerhelm/ha-proj-viewsonic/issues",
+    "issue_tracker": "https://github.com/carlosvega/ha-proj-viewsonic/issues",
     "requirements": [],
-    "version": "1.0.2"
-  }
+    "version": "1.1.0-beta.1"
+}
