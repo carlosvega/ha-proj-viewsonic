@@ -3,37 +3,32 @@ import logging
 import voluptuous as vol # type: ignore
 import asyncio
 import time
-from datetime import timedelta
 from homeassistant.components.media_player import MediaPlayerEntity # type: ignore
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature, MediaPlayerState # type: ignore
 import homeassistant.helpers.config_validation as cv # type: ignore
-from homeassistant.helpers.event import async_track_time_interval # type: ignore
 from homeassistant.helpers.entity import DeviceInfo # type: ignore
 from .const import DOMAIN, CMD_LIST, STATUS_LIST, CONF_HOST, CONF_NAME, SOURCE_STATES, PROJECTOR_MODELS, INTERVALS
 
 _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
-    projector = ViewSonicProjector(hass, config_entry)
-    hass.data[DOMAIN][config_entry.entry_id]["projector"] = projector
+    projector = hass.data[DOMAIN][config_entry.entry_id]["projector"]
     async_add_entities([projector], True)
-    async_track_time_interval(hass, 
-                              projector.async_update, 
-                              timedelta(seconds=INTERVALS['update'] if not config_entry.data.get("reduce traffic", False) else INTERVALS['slow_update']))
 
 class ViewSonicProjector(MediaPlayerEntity):
     def __init__(self, hass, config_entry):
         self.hass = hass
         self._entry_id = config_entry.entry_id
-        self._host = config_entry.data[CONF_HOST]
+        settings = {**config_entry.data, **config_entry.options}
+        self._host = settings[CONF_HOST]
         self._name = config_entry.data.get(CONF_NAME, "ViewSonic Projector")
-        self._model = config_entry.data.get("model", "unknown")
-        self._attr_unique_id = f"viewsonic_{self._host.replace('.', '_')}"
+        self._model = settings.get("model", "unknown")
+        self._attr_unique_id = f"viewsonic_{config_entry.data[CONF_HOST].replace('.', '_')}"
         self._attr_state = MediaPlayerState.OFF
         self._attr_volume_level = None
         self._attr_is_volume_muted = None
         self._attr_source = None
-        self._attr_source_list = PROJECTOR_MODELS[self._model]
+        self._attr_source_list = PROJECTOR_MODELS.get(self._model, PROJECTOR_MODELS["unknown"])
     
         self._max_vol = 20
         self._connection_est = None
@@ -43,7 +38,9 @@ class ViewSonicProjector(MediaPlayerEntity):
         self._state_change = None
         self._state_change_start = None
 
-        self._reduce_traffic = config_entry.data.get("reduce traffic", False)
+        self._reduce_traffic = settings.get("reduce traffic", False)
+        self._sock = None
+        self._command_lock = asyncio.Lock()
         self._round_robin = 0
 
     @property
@@ -113,7 +110,7 @@ class ViewSonicProjector(MediaPlayerEntity):
     async def async_set_volume_level(self, volume: float):
         """Volume level of the media player (0..1)."""
         # convert volume to command level
-        cmd_vol = int(volume) * self._max_vol
+        cmd_vol = round(max(0.0, min(1.0, volume)) * self._max_vol)
         cmd_string = CMD_LIST['vol_set'] + bytes([cmd_vol, cmd_vol + 137])
         await self._send_command(cmd_string)
         self._attr_volume_level = volume
@@ -210,7 +207,7 @@ class ViewSonicProjector(MediaPlayerEntity):
                             self._state_change = None
                             self._state_change_start = None
 
-    async def _connect(self):
+    def _connect(self):
         """Ensure a persistent connection to the projector."""
         if not hasattr(self, "_sock") or self._sock is None:
             try:
@@ -223,9 +220,9 @@ class ViewSonicProjector(MediaPlayerEntity):
         else:
             _LOGGER.info(f'Socket already open - {self._connection_est}')
     
-    async def _send_command(self, command):
+    def _send_command_sync(self, command):
         """Send a command using the persistent connection."""
-        await self._connect()  # Ensure the connection exists
+        self._connect()  # Ensure the connection exists
         if not self._sock:
             return None
 
@@ -240,14 +237,24 @@ class ViewSonicProjector(MediaPlayerEntity):
                 self._timeouts += 1
                 if self._timeouts > self._max_timeouts:
                     _LOGGER.error(f'Maximum Timeouts Encounters. Reestablish connection.')
-                    self._sock = None  # Mark connection as lost
+                    self._close_socket()
                     self._connection_est = None
             else:
                 _LOGGER.error(f'Socket error on command ({self._bytes_to_readable_string(command)}): {e}')
-                self._sock = None  # Mark connection as lost
+                self._close_socket()
                 self._connection_est = None
             
             return None
+
+    async def _send_command(self, command):
+        async with self._command_lock:
+            return await self.hass.async_add_executor_job(self._send_command_sync, command)
+
+    def _close_socket(self):
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+        self._connection_est = None
 
     def _process_response(self, response):
         return STATUS_LIST.get(response, False)
@@ -260,8 +267,5 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def async_will_remove_from_hass(self):
         """Close the persistent connection when removing the entity."""
-        if hasattr(self, "_sock") and self._sock:
-            self._sock.close()
-            self._sock = None
-            self._connection_est = None
-
+        async with self._command_lock:
+            await self.hass.async_add_executor_job(self._close_socket)
