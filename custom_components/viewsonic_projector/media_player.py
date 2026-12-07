@@ -76,7 +76,12 @@ class ViewSonicProjector(MediaPlayerEntity):
             for entity in self._control_entities:
                 entity._last_poll = None
             if refresh:
-                await self.async_update()
+                await self.async_update_power()
+                if self.state == "on" and not self._state_change:
+                    await self.async_update_source()
+                    await self.async_update_volume()
+                    await self.async_update_mute()
+                self._last_poll = time.monotonic()
                 self.async_write_ha_state()
                 for entity in self._control_entities:
                     if entity.hass is not None and not self._adjusting:
@@ -221,8 +226,8 @@ class ViewSonicProjector(MediaPlayerEntity):
         """Poll the projector for updates."""
 
         now = time.monotonic()
-        interval = 5 if self.dashboard_active or self._state_change else INTERVALS["slow_update"]
-        if self._adjusting or (self._last_poll is not None and now - self._last_poll < interval):
+        interval = 5 if self._state_change else 15 if self.dashboard_active else INTERVALS["slow_update"]
+        if self._adjusting or self._command_lock.locked() or (self._last_poll is not None and now - self._last_poll < interval):
             return
         self._last_poll = now
 
@@ -231,8 +236,10 @@ class ViewSonicProjector(MediaPlayerEntity):
 
         # if the projector is on, wait 2 seconds then do one of three state checks
         if self._attr_state == MediaPlayerState.ON and not self._state_change and not self._adjusting:
-            if self._reduce_traffic or not self.dashboard_active:
-                await asyncio.sleep(INTERVALS['slow_command'])
+            # Routine polls rotate through secondary states. User actions
+            # already read back the specific setting immediately.
+            await asyncio.sleep(INTERVALS['command'])
+            if not self._adjusting and not self._command_lock.locked():
                 match self.round_robin:
                     case 0:
                         await self.async_update_volume()
@@ -240,13 +247,6 @@ class ViewSonicProjector(MediaPlayerEntity):
                         await self.async_update_mute()
                     case 2:
                         await self.async_update_source()
-            else:
-                await asyncio.sleep(INTERVALS['command'])
-                await self.async_update_volume()
-                await asyncio.sleep(INTERVALS['command'])
-                await self.async_update_mute()
-                await asyncio.sleep(INTERVALS['command'])
-                await self.async_update_source()
         
         # update connection binary sensor
         if self.hass and self.hass.data.get(DOMAIN, {}).get(self._entry_id, {}).get("connection") is not None:
