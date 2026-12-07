@@ -24,11 +24,13 @@ async def async_refresh_panel(hass):
         hass.data[STATIC_KEY] = True
     # The frontend retrieves current registry entries on opening, so renamed
     # entities and changes to enabled status do not require a restart.
+    if hass.data.get(PANEL_KEY):
+        return
     await panel_custom.async_register_panel(
         hass, frontend_url_path=PANEL_PATH,
         webcomponent_name="viewsonic-control-panel",
         sidebar_title="ViewSonic", sidebar_icon="mdi:projector",
         module_url=STATIC_URL + "?v=1.1.0-beta.5",
         require_admin=True, config={"integration": DOMAIN},
-    ) if not hass.data.get(PANEL_KEY) else None
+    )
     hass.data[PANEL_KEY] = True
