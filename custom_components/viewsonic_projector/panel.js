@@ -323,7 +323,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const grid=this.node("div",undefined,"grid");main.append(grid);
     const power=this.section(grid,"Power and audio");
     const s=this.state(player), a=s?.attributes||{}, ok=this.available(player);
-    const ready=s?.state==="on"&&!a.power_transition&&!a.power_stale;
+    const ready=s?.state==="on"&&!a.power_transition;
     let r=this.row(power,"Power · "+(a.power_transition==="on"?"warming":a.power_transition==="off"?"cooling":s?.state||"unavailable")+(a.power_stale?" (last known)":""));
     r.append(this.button("On",()=>this.action(player,"turn_on"),!ok||s?.state==="on"||!!a.power_transition),this.button("Off",()=>this.action(player,"turn_off"),!ok||s?.state==="off"||!!a.power_transition));
     r=this.row(power,"Input");
@@ -380,7 +380,7 @@ class ViewSonicControlPanel extends HTMLElement {
     updateApply=()=>{
       const count=Object.keys(changes).length;
       discard.disabled=!Object.keys(draft).length||applying||this.controlsLocked()||this.pressRunning;
-      apply.disabled=!count||!ready||applying||this.controlsLocked()||this.pressRunning;
+      apply.disabled=!count||!ready||!!a.power_stale||applying||this.controlsLocked()||this.pressRunning;
       apply.textContent=applying?"Applying…":count?"Apply "+count+" change"+(count===1?"":"s"):"Apply image adjustments";
     };
     updateApply();
@@ -388,6 +388,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const status=Object.values(results);
     if(applying)adjust.append(this.node("p",status.filter(x=>x.status==="applied").length+" of "+status.length+" settings confirmed · waiting for projector","muted"));
     else if(status.length)adjust.append(this.node("p",status.filter(x=>x.status==="applied").length+" confirmed; "+status.filter(x=>x.status==="failed").length+" failed in last apply",status.some(x=>x.status==="failed")?"error":"muted"));
+    if(a.power_stale)adjust.append(this.node("p","Power state is temporarily unconfirmed. Refresh before applying grouped changes.","muted"));
     adjust.append(this.node("p","Only changed values are sent. The projector uses incremental commands; large changes can take time.","muted"));
     const remote=this.section(grid,"Virtual remote"), pad=this.node("div",undefined,"remote");remote.append(pad);
     for(const [command,label] of [["menu","Menu"],["up","↑"],["exit","Exit"],["left","←"],["enter","OK"],["right","→"],["source","Source"],["down","↓"],["return","Back"],["auto","Auto"]]){
