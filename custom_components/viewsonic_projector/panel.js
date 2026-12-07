@@ -15,38 +15,60 @@ class ViewSonicControlPanel extends HTMLElement {
     this.pressRunning = false;
     this.refreshPending = false;
     this.historyTimer = null;
+    this.showAnalytics = false;
+    this.renderTimer = null;
+    this.interactionUntil = 0;
+    this.activating = false;
+    this._signature = null;
     this.activeTimer = null;
     this.drafts = new Map();
     this.applying = false;
     this._pointerActive = false;
-    this._releasePointer=()=>{this._pointerActive=false;this.requestRender();};
+    this._releasePointer=()=>{
+      if(!this._pointerActive)return;
+      this._pointerActive=false;
+      // iOS may deliver the click after pointerup. Keep the original target alive.
+      this.interactionUntil=Date.now()+350;
+      this.scheduleRender();
+    };
     this.shadowRoot.addEventListener("pointerdown",()=>{this._pointerActive=true;});
-    for(const event of ["pointerup","pointercancel","lostpointercapture"])this.shadowRoot.addEventListener(event,()=>{this._pointerActive=false;this.requestRender();});
-    this.addEventListener("focusout",()=>setTimeout(()=>this.requestRender(),0));
-    this.shadowRoot.addEventListener("pointerup",()=>setTimeout(()=>this.requestRender(),0));
+    for(const event of ["pointerup","pointercancel","lostpointercapture"])this.shadowRoot.addEventListener(event,this._releasePointer);
+    this.shadowRoot.addEventListener("focusout",()=>setTimeout(()=>this.scheduleRender(),0));
+    this.shadowRoot.addEventListener("click",()=>this.scheduleRender());
   }
   set hass(value) {
-    const previous=this._hass;
     this._hass = value;
-    if (!this._loaded) { this._loaded = true; this.load(); }
-    else if(!previous||this.entries.some(e=>previous.states[e.entity_id]!==value.states[e.entity_id]))this.requestRender();
+    if (!this._loaded) { this._loaded = true; this.load(); return; }
+    const menu=this.shadowRoot.querySelector("ha-menu-button");
+    if(menu)menu.hass=value;
+    const signature=this.visibleSignature();
+    if(signature!==this._signature){
+      this._signature=signature;
+      if(!this.showAnalytics)this.requestRender();
+    }
   }
-  set narrow(value) { this._narrow = value; this.requestRender(); }
+  visibleSignature() {
+    // Ignore timestamps and unrelated HA entities; use only displayed values.
+    const player=this.entries.find(e=>e.entity_id===this.selected);
+    return JSON.stringify(this.entries.filter(e=>e.entity_id.startsWith("media_player.")||e.config_entry_id===player?.config_entry_id).map(e=>{
+      const s=this._hass.states[e.entity_id],a=s?.attributes||{};
+      const state=e.entity_id.startsWith("button.")?(s?.state==="unavailable"?"unavailable":s?"available":null):s?.state;
+      return [e.entity_id,state,a.friendly_name,a.source,a.source_list,a.volume_level,a.is_volume_muted,a.power_transition,a.power_stale,a.image_adjustments_busy,a.image_adjustment_results,a.options,a.stale,a.raw_mode_code,a.unit_of_measurement];
+    }));
+  }
+  set narrow(value) {
+    if(this._narrow===value)return;
+    this._narrow=value;
+    const menu=this.shadowRoot.querySelector("ha-menu-button");
+    if(menu)menu.narrow=value;
+  }
   connectedCallback() {
     if (this._hass) this.load();
     window.addEventListener("pointerup",this._releasePointer);
     window.addEventListener("pointercancel",this._releasePointer);
     clearInterval(this.activeTimer);
     this.activeTimer=setInterval(()=>this.activate(false),20000);
-    clearInterval(this.historyTimer);
-    this.historyTimer=setInterval(()=>{
-      if(!this.isConnected||!this.selected)return;
-      const key=this.selected+":"+this.days;
-      if(!this.historyCache.get(key)?.loading){
-        this.historyCache.delete(key);
-        this.requestRender();
-      }
-    },60000);
+    // History is loaded only when the analytics view is explicitly opened.
   }
   disconnectedCallback(){
     window.removeEventListener("pointerup",this._releasePointer);
@@ -56,18 +78,27 @@ class ViewSonicControlPanel extends HTMLElement {
     this.activeTimer=null;
     this.historyTimer=null;
     this._pointerActive=false;
+    clearTimeout(this.renderTimer);
+    this.renderTimer=null;
+    this.refreshPending=false;
     this.pendingPresses.length=0;
   }
   requestRender(){
-    if(!this.isConnected||this.refreshPending)return;
     this.refreshPending=true;
-    requestAnimationFrame(()=>{
-      this.refreshPending=false;
-      if(!this.isConnected||this.busy||this._pointerActive)return;
+    this.scheduleRender();
+  }
+  scheduleRender(){
+    if(!this.isConnected||!this.refreshPending||this.renderTimer!==null||this._pointerActive)return;
+    const delay=Math.max(150,this.interactionUntil-Date.now());
+    this.renderTimer=setTimeout(()=>{
+      this.renderTimer=null;
+      if(!this.isConnected||!this.refreshPending||this._pointerActive)return;
+      if(Date.now()<this.interactionUntil){this.scheduleRender();return;}
       const active=this.shadowRoot.activeElement;
-      if(active?.matches("select, input[type=range], textarea"))return;
+      if(active?.matches("select, input, textarea"))return;
+      this.refreshPending=false;
       this.render();
-    });
+    },delay);
   }
   async load() {
     if (!this._hass || this.loading) return;
@@ -77,14 +108,16 @@ class ViewSonicControlPanel extends HTMLElement {
       this.entries = rows.filter(e=>e.platform==="viewsonic_projector");
       this.error = "";
     } catch (e) { this.error = "Unable to load entity registry: "+(e.message||e); }
-    finally { this.loading=false; this.render(); this.activate(false); }
+    finally { this.loading=false; this.requestRender(); }
   }
   async activate(refresh=false) {
-    if(!this.isConnected||this.applying||document.hidden)return;
+    if(!this.isConnected||this.applying||this.activating||this.showAnalytics||document.hidden)return;
     const player=this.entries.find(e=>e.entity_id===this.selected);
     if(!player)return;
+    this.activating=true;
     try{await this._hass.callService("viewsonic_projector","dashboard_active",{entry_id:player.config_entry_id,refresh});}
     catch(err){if(refresh){this.error=err.message||String(err);this.requestRender();}}
+    finally{this.activating=false;}
   }
   async applyAdjustments(player, changes) {
     if(this.applying||this.busy||this.pressRunning||!Object.keys(changes).length)return;
@@ -92,7 +125,7 @@ class ViewSonicControlPanel extends HTMLElement {
     try{
       await this._hass.callService("viewsonic_projector","apply_image_adjustments",{entry_id:player.config_entry_id,changes});
     }catch(err){this.error=err.message||String(err);}
-    finally{this.applying=false;this.render();this.activate(false);}
+    finally{this.applying=false;this.requestRender();this.activate(false);}
   }
   node(tag, text, cls) {
     const n=document.createElement(tag);
@@ -113,7 +146,7 @@ class ViewSonicControlPanel extends HTMLElement {
     this.busy=true; this.error=""; this.render();
     try { await this._hass.callService(e.entity_id.split(".")[0],service,{entity_id:e.entity_id,...data}); }
     catch(err) { this.error=err.message||String(err); }
-    finally { this.busy=false; this.render(); this.activate(false); }
+    finally { this.busy=false; this.requestRender(); this.activate(false); }
   }
   enqueuePress(e){
     if(this.controlsLocked()||!this.available(e))return;
@@ -138,9 +171,9 @@ class ViewSonicControlPanel extends HTMLElement {
       }
     }finally{this.pressRunning=false;this.requestRender();this.activate(false);}
   }
-  button(text, fn, disabled=false, queueable=false) {
+  button(text, fn, disabled=false, queueable=false, independent=false) {
     const b=this.node("button",text);
-    b.disabled=disabled||this.controlsLocked()||(!queueable&&this.pressRunning);
+    b.disabled=disabled||(!independent&&(this.controlsLocked()||(!queueable&&this.pressRunning)));
     b.addEventListener("click",fn);
     return b;
   }
@@ -150,7 +183,7 @@ class ViewSonicControlPanel extends HTMLElement {
     for(const option of options||[]) { const n=this.node("option",option); n.value=option; el.append(n); }
     el.value=options?.includes(value)?value:"";
     el.disabled=disabled||this.controlsLocked()||this.pressRunning||!options?.length;
-    el.addEventListener("change",()=>fn(el.value));
+    el.addEventListener("change",()=>{const value=el.value;el.blur();fn(value);});
     return el;
   }
   section(root,title) {
@@ -166,7 +199,7 @@ class ViewSonicControlPanel extends HTMLElement {
     this.historyCache.set(cacheKey,{loading:true});
     try {
       const ids=[player.entity_id,...(temp?[temp.entity_id]:[])];
-      const result=await this._hass.callApi("GET","history/period/"+encodeURIComponent(new Date(start).toISOString())+"?end_time="+encodeURIComponent(new Date(end).toISOString())+"&filter_entity_id="+encodeURIComponent(ids.join(","))+"&no_attributes");
+      const result=await this._hass.callApi("GET","history/period/"+encodeURIComponent(new Date(start).toISOString())+"?end_time="+encodeURIComponent(new Date(end).toISOString())+"&filter_entity_id="+encodeURIComponent(ids.join(","))+"&no_attributes&minimal_response&significant_changes_only");
       const rows=id=>(result.find(a=>a[0]?.entity_id===id)||[]).map(r=>({t:Date.parse(r.last_updated||r.last_changed),v:r.state})).filter(r=>Number.isFinite(r.t)).sort((a,b)=>a.t-b.t);
       this.historyCache.set(cacheKey,{start,end,power:rows(player.entity_id),temp:temp?rows(temp.entity_id):[]});
     }catch(e){this.historyCache.set(cacheKey,{error:e.message||String(e)});}
@@ -175,9 +208,9 @@ class ViewSonicControlPanel extends HTMLElement {
   renderAnalytics(main,player,temp) {
     const section=this.section(main,"Usage analytics");section.style.marginTop="16px";
     const controls=this.node("div",undefined,"toolbar");section.append(controls);
-    for(const d of [1,7,30])controls.append(this.button(d+" days",()=>{this.days=d;this.render();},this.days===d));
+    for(const d of [1,7,30])controls.append(this.button(d+" days",()=>{this.days=d;this.render();},this.days===d,false,true));
     const key=player.entity_id+":"+this.days;
-    controls.append(this.button("Refresh history",()=>{this.historyCache.delete(key);this.render();}));
+    controls.append(this.button("Refresh history",()=>{if(!this.historyCache.get(key)?.loading){this.historyCache.delete(key);this.render();}},false,false,true));
     const h=this.historyCache.get(key);
     if(!h){section.append(this.node("p","Loading recorder history…"));this.loadHistory(player,temp,key);return;}
     if(h.loading){section.append(this.node("p","Loading recorder history…"));return;}
@@ -206,7 +239,13 @@ class ViewSonicControlPanel extends HTMLElement {
     if(observed>0)this.plot(section,"Operating hours by local hour of day",bars,"Hour of day","Hours",true,false);
     else section.append(this.node("p","No recorded power history."));
     const scatter=[];
-    for(const session of sessions.filter(s=>s.complete))for(const p of valid)if(p.t>=session.start&&p.t<session.end)scatter.push([(p.t-session.start)/3600000,Number(p.v)]);
+    // Both series are sorted: scan once instead of a session-by-sample nested loop.
+    let si=0;
+    for(const p of valid){
+      while(si<sessions.length&&p.t>=sessions[si].end)si++;
+      const session=sessions[si];
+      if(session?.complete&&p.t>=session.start&&p.t<session.end)scatter.push([(p.t-session.start)/3600000,Number(p.v)]);
+    }
     this.plot(section,"Temperature vs elapsed hours in an on-session",scatter,"Hours since switch-on","°C",false,false,true);
     section.append(this.node("p","History depends on Recorder retention and exclusions. Unknown/offline intervals are not counted. Sessions already on at the history boundary are excluded from warm-up analysis. Temperature follows the documented protocol conversion; recorder samples may be irregular. Last-known power during connection loss may overestimate recorded on-time.","muted"));
   }
@@ -223,12 +262,20 @@ class ViewSonicControlPanel extends HTMLElement {
     for(let i=0;i<=4;i++){const v=minY+(maxY-minY)*i/4;add("line",{x1:56,x2:614,y1:y(v),y2:y(v),stroke:"currentColor",opacity:.15});add("text",{x:49,y:y(v)+4,"text-anchor":"end","font-size":11,fill:"currentColor"},v.toFixed(1));}
     for(let i=0;i<=(bars?6:4);i++){const v=bars?Math.min(23,i*4):minX+(maxX-minX)*i/4;add("text",{x:x(v),y:199,"text-anchor":"middle","font-size":10,fill:"currentColor"},dates?new Date(v).toLocaleString(undefined,{timeZone:this._hass.config.time_zone,month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}):v.toFixed(bars?0:1));}
     if(bars){for(const [a,b] of points){const e=add("rect",{x:x(a)-9,y:y(b),width:18,height:Math.max(0,182-y(b)),fill:"var(--primary-color)"});const tip=document.createElementNS(ns,"title");tip.textContent=a+":00 — "+b.toFixed(2)+" h";e.append(tip);}}
-    else {for(const [a,b] of points){const e=add("circle",{cx:x(a),cy:y(b),r:scatter?3:2,fill:"var(--primary-color)",opacity:scatter?.55:.9});const tip=document.createElementNS(ns,"title");tip.textContent=(dates?new Date(a).toLocaleString():a.toFixed(2)+" h")+" : "+b; e.append(tip);}}
+    else {
+      // Limit SVG nodes on mobile; bounds still use the full series.
+      const stride=Math.max(1,Math.ceil(points.length/400));
+      const sampled=points.filter((_,i)=>i%stride===0||i===points.length-1);
+      for(const [a,b] of sampled){const e=add("circle",{cx:x(a),cy:y(b),r:scatter?3:2,fill:"var(--primary-color)",opacity:scatter?.55:.9});const tip=document.createElementNS(ns,"title");tip.textContent=(dates?new Date(a).toLocaleString():a.toFixed(2)+" h")+" : "+b; e.append(tip);}}
     add("text",{x:335,y:222,"text-anchor":"middle","font-size":12,fill:"currentColor"},xlabel+" · "+ylabel);parent.append(svg);
   }
   render() {
     if(!this._hass) return;
-    const root=this.shadowRoot; root.replaceChildren();
+    this.refreshPending=false;
+    this._signature=this.visibleSignature();
+    const root=this.shadowRoot;
+    const oldMain=root.querySelector("main");
+    const oldHeader=root.querySelector("header");
     const style=this.node("style",`
       :host{display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100vh;font:inherit}
       header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--app-header-background-color,var(--primary-background-color));color:var(--app-header-text-color,var(--primary-text-color));position:sticky;top:0;z-index:1}
@@ -239,23 +286,40 @@ class ViewSonicControlPanel extends HTMLElement {
       button,select{font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px;min-height:42px;cursor:pointer;max-width:100%}button:disabled,select:disabled{opacity:.5;cursor:default}
       .remote{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:320px;margin:auto}.muted{color:var(--secondary-text-color);font-size:13px}.error{color:var(--error-color,#c33);white-space:pre-wrap}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;align-items:center}input[type=range]{width:120px;accent-color:var(--primary-color)}button:focus-visible,select:focus-visible{outline:2px solid var(--primary-color)}
     `);
-    root.append(style);
-    const header=this.node("header");
-    const menu=this.node("ha-menu-button"); menu.hass=this._hass; menu.narrow=this._narrow; header.append(menu,this.node("h1","ViewSonic control"));
-    header.append(this.button("Refresh",()=>{this.historyCache.clear();this.load();this.activate(true);})); root.append(header);
-    const main=this.node("main"); root.append(main);
+    if(!oldHeader){
+      root.append(style);
+      const header=this.node("header");
+      const menu=this.node("ha-menu-button"); menu.hass=this._hass; menu.narrow=this._narrow; header.append(menu,this.node("h1","ViewSonic control"));
+      header.append(this.button("Refresh",()=>{this.load();this.activate(true);},false,false,true));
+      root.append(header);
+    }
+    const main=this.node("main");
+    if(oldMain)oldMain.replaceWith(main);else root.append(main);
     if(this.error) main.append(this.node("p",this.error,"error"));
     if(this.busy)main.append(this.node("p","Sending command · waiting for projector confirmation…","muted"));
     if(this.pressRunning)main.append(this.node("p","Sending controls · "+this.pendingPresses.length+" queued","muted"));
     const players=this.entries.filter(e=>e.entity_id.startsWith("media_player."));
     if(!players.length){main.append(this.node("p",this.loading?"Loading projector entities…":"No ViewSonic projectors found. Check the integration and refresh."));return;}
-    if(!players.some(e=>e.entity_id===this.selected)) this.selected=players[0].entity_id;
+    if(!players.some(e=>e.entity_id===this.selected)){
+      this.selected=players[0].entity_id;
+      this.activate(false);
+    }
     const player=players.find(e=>e.entity_id===this.selected);
+    this._signature=this.visibleSignature();
     const toolbar=this.node("div",undefined,"toolbar"); main.append(toolbar);
     const chooser=this.node("select");
     for(const p of players){const opt=this.node("option",this.label(p));opt.value=p.entity_id;chooser.append(opt);}
-    chooser.value=this.selected;chooser.disabled=this.busy||this.applying||this.pressRunning;chooser.onchange=()=>{this.selected=chooser.value;this.render();this.activate(true);};toolbar.append(chooser);
+    chooser.value=this.selected;chooser.disabled=this.busy||this.applying||this.pressRunning;chooser.onchange=()=>{this.selected=chooser.value;chooser.blur();this.render();this.activate(true);};toolbar.append(chooser);
+    toolbar.append(this.button(this.showAnalytics?"Back to controls":"Usage analytics",()=>{
+      this.showAnalytics=!this.showAnalytics;this.render();
+      if(!this.showAnalytics)this.activate(false);
+    },false,false,true));
     const entities=this.entries.filter(e=>e.config_entry_id===player.config_entry_id);
+    if(this.showAnalytics){
+      const temp=entities.find(e=>(e.unique_id||"").toLowerCase().endsWith("_operating_temperature"));
+      this.renderAnalytics(main,player,temp);
+      return;
+    }
     const grid=this.node("div",undefined,"grid");main.append(grid);
     const power=this.section(grid,"Power and audio");
     const s=this.state(player), a=s?.attributes||{}, ok=this.available(player);
@@ -268,7 +332,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const slider=this.node("input");slider.type="range";slider.min="0";slider.max="1";slider.step="0.05";slider.value=a.volume_level??0;slider.disabled=!ok||!ready||a.volume_level==null||this.controlsLocked()||this.pressRunning;
     const volume=this.node("span",a.volume_level==null?"—":Math.round(a.volume_level*100)+"%");
     slider.oninput=()=>volume.textContent=Math.round(Number(slider.value)*100)+"%";
-    slider.onchange=()=>this.action(player,"volume_set",{volume_level:Number(slider.value)});r.append(slider,volume);
+    slider.onchange=()=>{const value=Number(slider.value);slider.blur();this.action(player,"volume_set",{volume_level:value});};r.append(slider,volume);
     r.append(this.button(a.is_volume_muted?"Unmute":"Mute",()=>this.action(player,"volume_mute",{is_volume_muted:!a.is_volume_muted}),!ok||!ready));
     const picture=this.section(grid,"Picture and lamp");
     const selects=entities.filter(e=>e.entity_id.startsWith("select."));
@@ -282,6 +346,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const draft=this.drafts.get(player.entity_id)||{};
     this.drafts.set(player.entity_id,draft);
     const changes={};
+    let updateApply=()=>{};
     const results=a.image_adjustment_results||{};
     const applying=this.applying||a.image_adjustments_busy;
     for(const [name,min,max] of fields){
@@ -298,17 +363,28 @@ class ViewSonicControlPanel extends HTMLElement {
       const input=this.node("input");input.type="range";input.min=min;input.max=max;input.step=1;input.value=target;
       input.disabled=!ready||!known||applying||this.busy||this.pressRunning;
       const display=this.node("span",known?(target!==actual?actual+" → "+target:String(actual)):"—");
-      input.oninput=()=>{draft[name]=Number(input.value);display.textContent=actual+" → "+input.value;};
-      input.onchange=()=>{draft[name]=Number(input.value);input.blur();this.render();};
+      input.oninput=()=>{
+        draft[name]=Number(input.value);
+        if(draft[name]===actual){delete draft[name];delete changes[name];}else changes[name]=draft[name];
+        display.textContent=draft[name]===undefined?String(actual):actual+" → "+input.value;
+        updateApply();
+      };
+      input.onchange=()=>{input.blur();};
       r.append(input,display);
       if(st?.attributes.stale)r.append(this.node("small","Last known","muted"));
       if(result&&draft[name]!==undefined&&result.target===draft[name])r.append(this.node("small",result.status+(result.error?": "+result.error:""),result.status==="failed"?"error":"muted"));
     }
-    const count=Object.keys(changes).length;
     const actions=this.node("div",undefined,"toolbar");
-    actions.append(this.button("Discard changes",()=>{this.drafts.set(player.entity_id,{});this.render();},!Object.keys(draft).length||applying),
-      this.button(applying?"Applying…":count?"Apply "+count+" change"+(count===1?"":"s"):"Apply image adjustments",()=>this.applyAdjustments(player,changes),!count||!ready||applying||this.pressRunning));
-    adjust.append(actions);
+    const discard=this.button("Discard changes",()=>{this.drafts.set(player.entity_id,{});this.render();});
+    const apply=this.button("Apply image adjustments",()=>this.applyAdjustments(player,{...changes}));
+    updateApply=()=>{
+      const count=Object.keys(changes).length;
+      discard.disabled=!Object.keys(draft).length||applying||this.controlsLocked()||this.pressRunning;
+      apply.disabled=!count||!ready||applying||this.controlsLocked()||this.pressRunning;
+      apply.textContent=applying?"Applying…":count?"Apply "+count+" change"+(count===1?"":"s"):"Apply image adjustments";
+    };
+    updateApply();
+    actions.append(discard,apply);adjust.append(actions);
     const status=Object.values(results);
     if(applying)adjust.append(this.node("p",status.filter(x=>x.status==="applied").length+" of "+status.length+" settings confirmed · waiting for projector","muted"));
     else if(status.length)adjust.append(this.node("p",status.filter(x=>x.status==="applied").length+" confirmed; "+status.filter(x=>x.status==="failed").length+" failed in last apply",status.some(x=>x.status==="failed")?"error":"muted"));
@@ -328,20 +404,7 @@ class ViewSonicControlPanel extends HTMLElement {
       this.snapshotText=JSON.stringify(snapshot,null,2);try{await navigator.clipboard.writeText(this.snapshotText);this.error="Diagnostic snapshot copied.";}catch(err){this.error="Select and copy the diagnostic text below.";}this.render();
     }));
     if(this.snapshotText){const ta=this.node("textarea");ta.value=this.snapshotText;ta.readOnly=true;ta.rows=8;ta.style.width="100%";diagnostics.append(ta,this.button("Select text",()=>{ta.focus();ta.select();}));}
-    const historyKey=player.entity_id+":"+this.days;
-    const history=this.historyCache.get(historyKey);
-    const temperature=sensors.find(e=>key(e).endsWith("_operating_temperature"));
-    // Reuse chart DOM until history or selected period actually changes.
-    if(this.analyticsNode&&this.analyticsKey===historyKey&&this.analyticsData===history){
-      main.append(this.analyticsNode);
-    }else{
-      const wrapper=this.node("div");
-      this.renderAnalytics(wrapper,player,temperature);
-      this.analyticsNode=wrapper;this.analyticsKey=historyKey;
-      this.analyticsData=this.historyCache.get(historyKey);
-      main.append(wrapper);
-    }
-    const disabled=entities.filter(e=>e.disabled_by).length;
+     const disabled=entities.filter(e=>e.disabled_by).length;
     if(disabled)main.append(this.node("p",disabled+" entities are disabled in Home Assistant. Enable them in Settings → Devices & services → Entities, then refresh this panel.","muted"));
     main.append(this.node("p","Experimental controls: availability depends on model, firmware and power state. Commands are sent by Home Assistant; the browser never connects directly to the projector.","muted"));
   }
