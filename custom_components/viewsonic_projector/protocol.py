@@ -26,3 +26,42 @@ MODES = {
 }
 LEVELS = {"Brightness":(0x12,3,2,False),"Contrast":(0x12,2,2,True),"Sharpness":(0x12,14,2,False),"Vertical keystone":(0x12,10,1,True),"Horizontal keystone":(0x11,49,1,True)}
 KEYS = {"menu":15,"exit":19,"up":11,"down":12,"left":13,"right":14,"source":4,"enter":21,"auto":8,"return":39}
+
+# Diagnostic read commands (ViewSonic RS-232/LAN V1.5).
+DIAGNOSTICS = {
+    "Lamp usage": (0x15, 0x0A, 900),
+    "Operating temperature": (0x15, 0x03, 60),
+    "Firmware version": (0x11, 0x1A, 3600),
+}
+
+def diagnostic_payload(response):
+    """Validate a data response without assuming a fixed payload size."""
+    if not response or len(response) < 9:
+        return None
+    if response[1:3] != b'\x14\x00' or response[4:7] != b'\x00\x00\x00':
+        return None
+    if response[3] != len(response) - 6:
+        return None
+    if sum(response[1:-1]) % 256 != response[-1]:
+        return None
+    return response[7:-1]
+
+def decode_diagnostic(name, response):
+    payload = diagnostic_payload(response)
+    if payload is None:
+        return None
+    if name == "Firmware version":
+        # Some firmware returns numeric version components, not ASCII.
+        # Preserve ambiguous encodings as hex rather than invent a version.
+        ascii_value = payload.rstrip(b'\x00')
+        if ascii_value and all(32 <= x <= 126 for x in ascii_value):
+            return ascii_value.decode("ascii")
+        return "hex:" + payload.hex(" ")
+    if len(payload) != 4:
+        return None
+    value = int.from_bytes(payload, "little")
+    if name == "Lamp usage":
+        return value
+    if name == "Operating temperature":
+        return value / 10
+    return None
