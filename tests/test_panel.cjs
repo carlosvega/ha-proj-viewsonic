@@ -90,3 +90,32 @@ test("live state updates do not rebuild analytics charts",()=>{
   tick(1000);
   assert.equal(renders(),0);
 });
+
+test("ordinary commands lock only their own entity; power remains exclusive",async()=>{
+  const {panel,brightness,remote}=fixture();
+  panel.pendingActions=new Set();
+  panel.pendingPower=false;
+  panel.busy=false;
+  panel.applying=false;
+  panel.pressRunning=false;
+  panel.activate=()=>{};
+  const pending=[];
+  panel._hass.callService=(...args)=>new Promise(resolve=>pending.push({args,resolve}));
+  const first=panel.action(brightness,"test");
+  assert.equal(panel.isPending(brightness),true);
+  assert.equal(panel.controlsLocked(),false);
+  const second=panel.action(remote,"test");
+  assert.equal(pending.length,2);
+  await panel.action(brightness,"test");
+  assert.equal(pending.length,2);
+  const player=panel.entries[0];
+  await panel.action(player,"turn_off");
+  assert.equal(pending.length,2);
+  pending[0].resolve();pending[1].resolve();
+  await Promise.all([first,second]);
+  assert.equal(panel.busy,false);
+  const power=panel.action(player,"turn_off");
+  assert.equal(panel.controlsLocked(),true);
+  pending[2].resolve();await power;
+  assert.equal(panel.controlsLocked(),false);
+});
