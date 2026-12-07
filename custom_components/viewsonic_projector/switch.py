@@ -7,7 +7,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
         async_add_entities([BlankSwitch(hass.data[DOMAIN][entry.entry_id]["projector"])])
 
 class BlankSwitch(SwitchEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
     _attr_name = "Screen blank"
 
     def __init__(self,p):
