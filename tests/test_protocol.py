@@ -35,5 +35,28 @@ class ProtocolTests(unittest.TestCase):
                 packet=p.write(group,code,value)
                 self.assertEqual(packet[-1],sum(packet[1:-1])%256)
 
+    def test_diagnostic_queries(self):
+        for name, expected in {
+            "Lamp usage": "07 14 00 05 00 34 00 00 15 0a 6c",
+            "Operating temperature": "07 14 00 05 00 34 00 00 15 03 65",
+            "Firmware version": "07 14 00 05 00 34 00 00 11 1a 78",
+        }.items():
+            group, code, _ = p.DIAGNOSTICS[name]
+            self.assertEqual(p.query(group, code), bytes.fromhex(expected))
+
+    def test_diagnostic_responses(self):
+        def frame(payload):
+            body = bytes([0x14,0,len(payload)+2,0,0,0]) + payload
+            return bytes([len(payload)+4]) + body + bytes([sum(body)%256])
+        hours = frame((3000).to_bytes(4,"little"))
+        self.assertEqual(p.decode_diagnostic("Lamp usage", hours), 3000)
+        self.assertEqual(p.decode_diagnostic("Operating temperature", frame((297).to_bytes(4,"little"))),29.7)
+        self.assertEqual(p.decode_diagnostic("Firmware version",frame(b"1.02")), "1.02")
+        self.assertEqual(p.decode_diagnostic("Firmware version",frame(bytes([1,2]))), "hex:01 02")
+        self.assertIsNone(p.decode_diagnostic("Lamp usage",hours[:-1]))
+        self.assertIsNone(p.decode_diagnostic("Lamp usage",hours[:-1]+bytes([hours[-1]^1])))
+        self.assertIsNone(p.decode_diagnostic("Lamp usage",frame(b"1")))
+        self.assertIsNone(p.decode_diagnostic("Operating temperature",None))
+
 if __name__ == "__main__":
     unittest.main()
