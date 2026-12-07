@@ -6,6 +6,8 @@ class ViewSonicControlPanel extends HTMLElement {
     this.entries = [];
     this.error = "";
     this.busy = false;
+    this.pendingActions = new Set();
+    this.pendingPower = false;
     this.selected = "";
     this._loaded = false;
     this.historyCache = new Map();
@@ -139,17 +141,27 @@ class ViewSonicControlPanel extends HTMLElement {
     const s=this.state(e);
     return !e.disabled_by && !!s && s.state !== "unavailable" && (s.state !== "unknown" || e.entity_id.startsWith("button.") || e.entity_id.startsWith("select."));
   }
-  controlsLocked(){return this.busy||this.applying||!!this._hass?.states[this.selected]?.attributes.image_adjustments_busy;}
+  controlsLocked(){return this.pendingPower||this.applying||!!this._hass?.states[this.selected]?.attributes.image_adjustments_busy;}
+  isPending(e){return this.pendingActions.has(e.entity_id);}
   async action(e, service, data={}) {
     if(service==="press"){this.enqueuePress(e);return;}
-    if(this.controlsLocked()||this.pressRunning||!this.available(e)) return;
+    const power=service==="turn_on"||service==="turn_off";
+    const powerAction=power&&e.entity_id.startsWith("media_player.");
+    if(this.controlsLocked()||this.pressRunning||this.isPending(e)||!this.available(e)||(powerAction&&this.busy))return;
+    this.pendingActions.add(e.entity_id);
+    if(powerAction)this.pendingPower=true;
     this.busy=true; this.error=""; this.render();
     try { await this._hass.callService(e.entity_id.split(".")[0],service,{entity_id:e.entity_id,...data}); }
     catch(err) { this.error=err.message||String(err); }
-    finally { this.busy=false; this.requestRender(); this.activate(false); }
+    finally {
+      this.pendingActions.delete(e.entity_id);
+      if(powerAction)this.pendingPower=false;
+      this.busy=this.pendingActions.size>0;
+      this.requestRender();this.activate(false);
+    }
   }
   enqueuePress(e){
-    if(this.controlsLocked()||!this.available(e))return;
+    if(this.controlsLocked()||this.busy||!this.available(e))return;
     if(this.pendingPresses.length>=12){this.error="Command queue full; allow pending commands to finish.";this.requestRender();return;}
     this.pendingPresses.push(e);
     this.requestRender();
@@ -296,7 +308,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const main=this.node("main");
     if(oldMain)oldMain.replaceWith(main);else root.append(main);
     if(this.error) main.append(this.node("p",this.error,"error"));
-    if(this.busy)main.append(this.node("p","Sending command · waiting for projector confirmation…","muted"));
+    if(this.busy)main.append(this.node("p","Waiting for "+this.pendingActions.size+" control command(s) · other settings remain editable","muted"));
     if(this.pressRunning)main.append(this.node("p","Sending controls · "+this.pendingPresses.length+" queued","muted"));
     const players=this.entries.filter(e=>e.entity_id.startsWith("media_player."));
     if(!players.length){main.append(this.node("p",this.loading?"Loading projector entities…":"No ViewSonic projectors found. Check the integration and refresh."));return;}
@@ -325,19 +337,19 @@ class ViewSonicControlPanel extends HTMLElement {
     const s=this.state(player), a=s?.attributes||{}, ok=this.available(player);
     const ready=s?.state==="on"&&!a.power_transition;
     let r=this.row(power,"Power · "+(a.power_transition==="on"?"warming":a.power_transition==="off"?"cooling":s?.state||"unavailable")+(a.power_stale?" (last known)":""));
-    r.append(this.button("On",()=>this.action(player,"turn_on"),!ok||s?.state==="on"||!!a.power_transition),this.button("Off",()=>this.action(player,"turn_off"),!ok||s?.state==="off"||!!a.power_transition));
+    r.append(this.button("On",()=>this.action(player,"turn_on"),!ok||this.busy||s?.state==="on"||!!a.power_transition),this.button("Off",()=>this.action(player,"turn_off"),!ok||this.busy||s?.state==="off"||!!a.power_transition));
     r=this.row(power,"Input");
-    r.append(this.select(a.source_list,a.source,v=>this.action(player,"select_source",{source:v}),!ok||!ready));
+    r.append(this.select(a.source_list,a.source,v=>this.action(player,"select_source",{source:v}),!ok||!ready||this.isPending(player)));
     r=this.row(power,"Volume");
-    const slider=this.node("input");slider.type="range";slider.min="0";slider.max="1";slider.step="0.05";slider.value=a.volume_level??0;slider.disabled=!ok||!ready||a.volume_level==null||this.controlsLocked()||this.pressRunning;
+    const slider=this.node("input");slider.type="range";slider.min="0";slider.max="1";slider.step="0.05";slider.value=a.volume_level??0;slider.disabled=!ok||!ready||a.volume_level==null||this.controlsLocked()||this.pressRunning||this.isPending(player);
     const volume=this.node("span",a.volume_level==null?"—":Math.round(a.volume_level*100)+"%");
     slider.oninput=()=>volume.textContent=Math.round(Number(slider.value)*100)+"%";
     slider.onchange=()=>{const value=Number(slider.value);slider.blur();this.action(player,"volume_set",{volume_level:value});};r.append(slider,volume);
-    r.append(this.button(a.is_volume_muted?"Unmute":"Mute",()=>this.action(player,"volume_mute",{is_volume_muted:!a.is_volume_muted}),!ok||!ready));
+    r.append(this.button(a.is_volume_muted?"Unmute":"Mute",()=>this.action(player,"volume_mute",{is_volume_muted:!a.is_volume_muted}),!ok||!ready||this.isPending(player)));
     const picture=this.section(grid,"Picture and lamp");
     const selects=entities.filter(e=>e.entity_id.startsWith("select."));
-    for(const e of selects){const st=this.state(e);const r=this.row(picture,this.label(e));r.append(this.select(st?.attributes.options,st?.state,v=>this.action(e,"select_option",{option:v}),!this.available(e)||!ready));if(!this.available(e))r.append(this.node("small",e.disabled_by?"Disabled":"Unavailable","muted"));else if(st?.attributes.stale)r.append(this.node("small","Last known","muted"));else if(st?.state==="unknown")r.append(this.node("small","Unrecognized mode: "+(st?.attributes.raw_mode_code??"—"),"muted"));}
-    for(const e of entities.filter(e=>e.entity_id.startsWith("switch."))){const st=this.state(e);const r=this.row(picture,this.label(e));r.append(this.button(st?.state==="on"?"Restore":"Blank",()=>this.action(e,st?.state==="on"?"turn_off":"turn_on"),!this.available(e)||!ready));}
+    for(const e of selects){const st=this.state(e);const r=this.row(picture,this.label(e));r.append(this.select(st?.attributes.options,st?.state,v=>this.action(e,"select_option",{option:v}),!this.available(e)||!ready||this.isPending(e)));if(!this.available(e))r.append(this.node("small",e.disabled_by?"Disabled":"Unavailable","muted"));else if(st?.attributes.stale)r.append(this.node("small","Last known","muted"));else if(st?.state==="unknown")r.append(this.node("small","Unrecognized mode: "+(st?.attributes.raw_mode_code??"—"),"muted"));}
+    for(const e of entities.filter(e=>e.entity_id.startsWith("switch."))){const st=this.state(e);const r=this.row(picture,this.label(e));r.append(this.button(st?.state==="on"?"Restore":"Blank",()=>this.action(e,st?.state==="on"?"turn_off":"turn_on"),!this.available(e)||!ready||this.isPending(e)));}
     const buttons=entities.filter(e=>e.entity_id.startsWith("button."));
     const sensors=entities.filter(e=>e.entity_id.startsWith("sensor."));
     const adjust=this.section(grid,"Image adjustments");
@@ -361,7 +373,7 @@ class ViewSonicControlPanel extends HTMLElement {
       if(known&&draft[name]!==undefined&&draft[name]!==actual)changes[name]=draft[name];
       const r=this.row(adjust,name);
       const input=this.node("input");input.type="range";input.min=min;input.max=max;input.step=1;input.value=target;
-      input.disabled=!ready||!known||applying||this.busy||this.pressRunning;
+      input.disabled=!ready||!known||applying||this.pendingPower;
       const display=this.node("span",known?(target!==actual?actual+" → "+target:String(actual)):"—");
       input.oninput=()=>{
         draft[name]=Number(input.value);
@@ -379,8 +391,8 @@ class ViewSonicControlPanel extends HTMLElement {
     const apply=this.button("Apply image adjustments",()=>this.applyAdjustments(player,{...changes}));
     updateApply=()=>{
       const count=Object.keys(changes).length;
-      discard.disabled=!Object.keys(draft).length||applying||this.controlsLocked()||this.pressRunning;
-      apply.disabled=!count||!ready||!!a.power_stale||applying||this.controlsLocked()||this.pressRunning;
+      discard.disabled=!Object.keys(draft).length||applying||this.pendingPower;
+      apply.disabled=!count||!ready||!!a.power_stale||applying||this.busy||this.controlsLocked()||this.pressRunning;
       apply.textContent=applying?"Applying…":count?"Apply "+count+" change"+(count===1?"":"s"):"Apply image adjustments";
     };
     updateApply();
@@ -393,7 +405,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const remote=this.section(grid,"Virtual remote"), pad=this.node("div",undefined,"remote");remote.append(pad);
     for(const [command,label] of [["menu","Menu"],["up","↑"],["exit","Exit"],["left","←"],["enter","OK"],["right","→"],["source","Source"],["down","↓"],["return","Back"],["auto","Auto"]]){
       const e=buttons.find(e=>key(e).endsWith("_remote_"+command));
-      if(e)pad.append(this.button(label,()=>this.action(e,"press"),!this.available(e)||!ready,true));
+      if(e)pad.append(this.button(label,()=>this.action(e,"press"),!this.available(e)||!ready||this.busy,true));
       else pad.append(this.node("span"));
     }
     const diagnostics=this.section(grid,"Diagnostics");
