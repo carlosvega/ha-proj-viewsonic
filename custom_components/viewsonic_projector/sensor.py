@@ -19,6 +19,9 @@ class ProjectorSensor(SensorEntity):
         self._attr_device_info = p.device_info
 
     async def async_update(self):
+        if self.p.state != "on" or self.p._state_change is not None:
+            self._attr_available = False
+            return
         g,c,size,signed = self.spec
         self._attr_native_value = decode(await self.p._send_command(query(g,c)),size,signed)
         self._attr_available = self._attr_native_value is not None
@@ -46,12 +49,18 @@ class DiagnosticSensor(SensorEntity):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
     async def async_update(self):
+        if self.p.state != "on" or self.p._state_change is not None:
+            self._attr_available = False
+            self._last_attempt = None
+            return
         now = time.monotonic()
         if self._last_attempt is not None and now - self._last_attempt < self.interval:
             return
         self._last_attempt = now
         response = await self.p._send_command(query(self.group, self.code))
         value = decode_diagnostic(self._attr_name, response)
+        if self._attr_name == "Operating temperature":
+            self._attr_extra_state_attributes = {"interpretation": "provisional: first four bytes / 10"}
         self._attr_native_value = value
         self._attr_available = value is not None
         if value is None:
