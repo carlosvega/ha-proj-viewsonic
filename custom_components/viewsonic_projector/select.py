@@ -34,8 +34,8 @@ class ProjectorSelect(SelectEntity):
             self._last_poll = None
             return
         now = time.monotonic()
-        interval = 10 if self.p.dashboard_active else 60
-        if self._writing or self.p._adjusting or (self._last_poll is not None and now - self._last_poll < interval):
+        interval = 30 if self.p.dashboard_active else 120
+        if self._writing or self.p._adjusting or self.p._command_lock.locked() or (self._last_poll is not None and now - self._last_poll < interval):
             return
         self._last_poll = now
         await self._read()
