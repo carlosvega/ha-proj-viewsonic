@@ -1,8 +1,11 @@
 import time
+from datetime import timedelta
+
+SCAN_INTERVAL = timedelta(seconds=5)
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from homeassistant.helpers.entity import EntityCategory
 from .const import DOMAIN
-from .protocol import LEVELS,query,decode,DIAGNOSTICS,decode_diagnostic
+from .protocol import LEVELS,query,decode,DIAGNOSTICS,decode_diagnostic,diagnostic_payload
 
 async def async_setup_entry(hass,entry,async_add_entities):
     if entry.options.get("model", entry.data.get("model")) == "px749-4k":
@@ -17,14 +20,37 @@ class ProjectorSensor(SensorEntity):
         self._attr_name = name
         self._attr_unique_id = f"{p.unique_id}_{name.lower().replace(' ','_')}_value"
         self._attr_device_info = p.device_info
+        self._last_poll = None
+        self.p._control_entities.append(self)
+        self.p._level_entities[name] = self
+
+    def confirm(self, value):
+        self._attr_native_value = value
+        self._attr_available = True
+        self._attr_extra_state_attributes = {"stale": False}
+        self._last_poll = time.monotonic()
+        self.async_write_ha_state()
+
+    def mark_stale(self):
+        self._attr_extra_state_attributes = {"stale": True}
+        self._last_poll = None
+        self.async_write_ha_state()
 
     async def async_update(self):
         if self.p.state != "on" or self.p._state_change is not None:
             self._attr_available = False
+            self._last_poll = None
             return
+        now = time.monotonic()
+        if self.p._adjusting or (self._last_poll is not None and now - self._last_poll < (15 if self.p.dashboard_active else 60)):
+            return
+        self._last_poll = now
         g,c,size,signed = self.spec
-        self._attr_native_value = decode(await self.p._send_command(query(g,c)),size,signed)
-        self._attr_available = self._attr_native_value is not None
+        value = decode(await self.p._send_command(query(g,c)),size,signed)
+        if value is not None:
+            self._attr_native_value = value
+            self._attr_available = True
+        self._attr_extra_state_attributes = {"stale": value is None}
 
 class DiagnosticSensor(SensorEntity):
     _attr_entity_registry_enabled_default = True
@@ -53,6 +79,8 @@ class DiagnosticSensor(SensorEntity):
             self._attr_available = False
             self._last_attempt = None
             return
+        if self.p._adjusting:
+            return
         now = time.monotonic()
         if self._last_attempt is not None and now - self._last_attempt < self.interval:
             return
@@ -61,6 +89,10 @@ class DiagnosticSensor(SensorEntity):
         value = decode_diagnostic(self._attr_name, response)
         if self._attr_name == "Operating temperature":
             self._attr_extra_state_attributes = {"interpretation": "provisional: first four bytes / 10"}
+        elif self._attr_name == "Firmware version":
+            payload = diagnostic_payload(response)
+            self._attr_extra_state_attributes = {"raw_payload": payload.hex(" ") if payload else None,
+                                                  "interpretation": "hardware-confirmed mapping" if value == "v1.01" else "raw or ASCII"}
         self._attr_native_value = value
         self._attr_available = value is not None
         if value is None:

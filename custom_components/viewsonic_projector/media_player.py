@@ -7,7 +7,7 @@ from datetime import timedelta
 from homeassistant.components.media_player import MediaPlayerEntity # type: ignore
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature, MediaPlayerState # type: ignore
 from homeassistant.helpers.entity import DeviceInfo # type: ignore
-from .protocol import decode
+from .protocol import decode, adjust_level, LEVEL_RANGES, REJECTED
 from .const import DOMAIN, CMD_LIST, STATUS_LIST, CONF_HOST, CONF_NAME, SOURCE_STATES, PROJECTOR_MODELS, INTERVALS
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +43,79 @@ class ViewSonicProjector(MediaPlayerEntity):
         self._command_lock = asyncio.Lock()
         self._round_robin = 0
         self._last_poll = None
+        self._dashboard_until = 0
+        self._adjusting = False
+        self._adjustment_results = {}
+        self._control_entities = []
+        self._level_entities = {}
+        self._power_stale = True
+
+    @property
+    def dashboard_active(self):
+        return time.monotonic() < self._dashboard_until
+
+    @property
+    def extra_state_attributes(self):
+        return {"image_adjustments_busy": self._adjusting,
+                "image_adjustment_results": self._adjustment_results,
+                "power_stale": self._power_stale,
+                "power_transition": self._state_change}
+
+    async def async_dashboard_active(self, refresh=False):
+        first = not self.dashboard_active
+        self._dashboard_until = time.monotonic() + 45
+        if (first or refresh) and not self._adjusting:
+            self._last_poll = None
+            for entity in self._control_entities:
+                entity._last_poll = None if hasattr(entity, "_last_poll") else 0
+            if refresh:
+                await self.async_update()
+                self.async_write_ha_state()
+                for entity in self._control_entities:
+                    if entity.hass is not None and not self._adjusting:
+                        await entity.async_update_ha_state(force_refresh=True)
+
+    async def async_apply_image_adjustments(self, changes):
+        if self._model != "px749-4k" or self.state != "on" or self._state_change:
+            raise HomeAssistantError("Image adjustments require a ready PX749-4K")
+        if self._adjusting:
+            raise HomeAssistantError("Image adjustments are already running")
+        for name, target in changes.items():
+            low, high = LEVEL_RANGES[name]
+            if type(target) is not int or not low <= target <= high:
+                raise HomeAssistantError(f"Invalid target for {name}")
+        self._adjusting = True
+        self._adjustment_results = {name: {"target": target, "status": "queued"} for name, target in changes.items()}
+        self.async_write_ha_state()
+        try:
+            async with self._command_lock:
+                async def send(packet):
+                    return await self.hass.async_add_executor_job(self._send_command_sync, packet)
+                for name, target in changes.items():
+                    result = {"target": target, "status": "applying"}
+                    self._adjustment_results = {**self._adjustment_results, name: result}
+                    self.async_write_ha_state()
+                    def progress(value):
+                        nonlocal result
+                        result = {**result, "actual": value}
+                        self._adjustment_results = {**self._adjustment_results, name: result}
+                        entity = self._level_entities.get(name)
+                        if entity is not None and entity.hass is not None:
+                            entity.confirm(value)
+                        self.async_write_ha_state()
+                    try:
+                        actual = await adjust_level(name, target, send, progress, asyncio.sleep)
+                        result = {**result, "actual": actual, "status": "applied"}
+                    except (ValueError, OSError) as exc:
+                        result = {**result, "status": "failed", "error": str(exc)}
+                        entity = self._level_entities.get(name)
+                        if entity is not None and entity.hass is not None:
+                            entity.mark_stale()
+                    self._adjustment_results = {**self._adjustment_results, name: result}
+                    self.async_write_ha_state()
+        finally:
+            self._adjusting = False
+            self.async_write_ha_state()
 
     @property
     def name(self):
@@ -98,15 +171,17 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def async_turn_on(self):
         await self._execute_command(CMD_LIST['pwr_on'])
-        self._attr_state = MediaPlayerState.ON
         self._state_change = 'on'
         self._state_change_start = time.time()
+        self._last_poll = None
+        self.async_write_ha_state()
     
     async def async_turn_off(self):
         await self._execute_command(CMD_LIST['pwr_off'])
-        self._attr_state = MediaPlayerState.OFF
         self._state_change = 'off'
         self._state_change_start = time.time()
+        self._last_poll = None
+        self.async_write_ha_state()
     
     async def async_set_volume_level(self, volume: float):
         """Volume level of the media player (0..1)."""
@@ -114,23 +189,27 @@ class ViewSonicProjector(MediaPlayerEntity):
         cmd_vol = round(max(0.0, min(1.0, volume)) * self._max_vol)
         cmd_string = CMD_LIST['vol_set'] + bytes([cmd_vol, cmd_vol + 137])
         await self._execute_command(cmd_string)
-        self._attr_volume_level = cmd_vol / self._max_vol
+        await self.async_update_volume()
+        self.async_write_ha_state()
 
     async def async_mute_volume(self, mute: bool):
         await self._execute_command(CMD_LIST['mute_on' if mute else 'mute_off'])
-        self._attr_is_volume_muted = mute
+        await self.async_update_mute()
+        self.async_write_ha_state()
     
     async def async_select_source(self, source: str):
         if source not in self._attr_source_list or f'src_{source}' not in CMD_LIST:
             raise HomeAssistantError(f'Unsupported input: {source}')
         await self._execute_command(CMD_LIST[f'src_{source}'])
-        self._attr_source = source
+        await self.async_update_source()
+        self.async_write_ha_state()
     
     async def async_update(self, now=None):
         """Poll the projector for updates."""
 
         now = time.monotonic()
-        if self._reduce_traffic and self._last_poll is not None and now - self._last_poll < INTERVALS["slow_update"]:
+        interval = 5 if self.dashboard_active or self._state_change else INTERVALS["slow_update"]
+        if self._adjusting or (self._last_poll is not None and now - self._last_poll < interval):
             return
         self._last_poll = now
 
@@ -138,8 +217,8 @@ class ViewSonicProjector(MediaPlayerEntity):
         await self.async_update_power()
 
         # if the projector is on, wait 2 seconds then do one of three state checks
-        if self._attr_state == MediaPlayerState.ON:
-            if self._reduce_traffic:
+        if self._attr_state == MediaPlayerState.ON and not self._state_change and not self._adjusting:
+            if self._reduce_traffic or not self.dashboard_active:
                 await asyncio.sleep(INTERVALS['slow_command'])
                 match self.round_robin:
                     case 0:
@@ -157,7 +236,7 @@ class ViewSonicProjector(MediaPlayerEntity):
                 await self.async_update_source()
         
         # update connection binary sensor
-        if self.hass and self.hass.data[DOMAIN][self._entry_id]["connection"] is not None:
+        if self.hass and self.hass.data.get(DOMAIN, {}).get(self._entry_id, {}).get("connection") is not None:
             connection = self.hass.data[DOMAIN][self._entry_id]["connection"]
             await connection.async_update()
             if connection.hass is not None:
@@ -206,6 +285,7 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def async_update_power(self):
         pwr_status = await self._send_command(CMD_LIST['pwr?'])  # Query projector power status
+        self._power_stale = not bool(pwr_status)
         if pwr_status:
             pwr_output = self._process_response(pwr_status)
             if pwr_output:
@@ -215,6 +295,12 @@ class ViewSonicProjector(MediaPlayerEntity):
                             self._attr_state = MediaPlayerState.OFF
                             self._state_change = None
                             self._state_change_start = None
+                    case 'pwr_warming':
+                        self._state_change = 'on'
+                        self._state_change_start = self._state_change_start or time.time()
+                    case 'pwr_cooling':
+                        self._state_change = 'off'
+                        self._state_change_start = self._state_change_start or time.time()
                     case 'on':
                         if not (self._state_change == 'off' and (time.time() - self._state_change_start) < 60.0):
                             self._attr_state = MediaPlayerState.ON
@@ -273,6 +359,8 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def _execute_command(self, command):
         response = await self._send_command(command)
+        if response == REJECTED:
+            raise HomeAssistantError('Projector reports command unavailable in current mode/input')
         if self._process_response(response) != 'cmd_ack':
             raw = response.hex(' ') if response else 'no response'
             raise HomeAssistantError(f'Projector rejected or did not acknowledge command: {raw}')

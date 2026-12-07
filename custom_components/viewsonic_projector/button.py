@@ -1,6 +1,7 @@
 from homeassistant.components.button import ButtonEntity
 from .const import DOMAIN
 from .protocol import LEVELS, KEYS, write
+from homeassistant.exceptions import HomeAssistantError
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if entry.options.get("model", entry.data.get("model")) == "px749-4k":
@@ -21,4 +22,13 @@ class ProjectorButton(ButtonEntity):
         self._attr_device_info = p.device_info
 
     async def async_press(self):
+        if self.p.state != 'on' or self.p._state_change or self.p._adjusting:
+            raise HomeAssistantError('Projector not ready or adjustments running')
         await self.p._execute_command(self.packet)
+        for name, (group, code, _, _) in LEVELS.items():
+            if self.packet[6:8] == bytes([group, code]):
+                entity = self.p._level_entities.get(name)
+                if entity is not None and entity.hass is not None:
+                    entity._last_poll = None
+                    await entity.async_update_ha_state(force_refresh=True)
+                break

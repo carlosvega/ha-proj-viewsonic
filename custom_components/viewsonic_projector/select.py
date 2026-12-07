@@ -23,17 +23,19 @@ class ProjectorSelect(SelectEntity):
         self._attr_unique_id = f"{p.unique_id}_{name.lower().replace(' ','_')}"
         self._attr_options = list(self.mapping)
         self._attr_current_option = None
-        self._last_poll = 0
+        self._last_poll = None
+        self.p._control_entities.append(self)
         self._writing = False
         self._attr_device_info = p.device_info
 
     async def async_update(self):
         if self.p.state != "on" or self.p._state_change is not None:
             self._attr_available = False
-            self._last_poll = 0
+            self._last_poll = None
             return
         now = time.monotonic()
-        if self._writing or now - self._last_poll < (5 if self._attr_name in ("Picture mode", "Lamp mode") else 15):
+        interval = 10 if self.p.dashboard_active else 60
+        if self._writing or self.p._adjusting or (self._last_poll is not None and now - self._last_poll < interval):
             return
         self._last_poll = now
         await self._read()
@@ -47,14 +49,25 @@ class ProjectorSelect(SelectEntity):
             self._attr_extra_state_attributes = {"stale": True, "raw_mode_code": None}
             return None
         self._attr_current_option = actual
-        self._attr_available = actual is not None
+        self._attr_available = True
         self._attr_extra_state_attributes = {"raw_mode_code": value, "stale": False}
         return actual
 
     async def async_select_option(self, option):
         self._writing = True
         try:
-            await self.p._execute_command(write(self.group,self.code,self.mapping[option]))
+            if self.p.state != "on" or self.p._state_change:
+                raise HomeAssistantError("Projector is not ready")
+            if option not in self.mapping:
+                raise HomeAssistantError("Unknown option")
+            try:
+                await self.p._execute_command(write(self.group,self.code,self.mapping[option]))
+            except HomeAssistantError as exc:
+                await self._read()
+                self.async_write_ha_state()
+                if self._attr_name == "Picture mode":
+                    raise HomeAssistantError(f"{exc}. Try another input or the physical/virtual remote; direct mode selection may be restricted.") from exc
+                raise
             for delay in (0.5, 1, 2):
                 await asyncio.sleep(delay)
                 actual = await self._read()

@@ -1,5 +1,9 @@
 """ViewSonic Projector Integration."""
 import logging
+import voluptuous as vol
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.service import async_register_admin_service
+from .protocol import LEVEL_RANGES
 from homeassistant.config_entries import ConfigEntry # type: ignore
 from homeassistant.core import HomeAssistant # type: ignore
 
@@ -8,6 +12,30 @@ from .media_player import ViewSonicProjector
 from .panel import async_refresh_panel
 
 _LOGGER = logging.getLogger(__name__)
+
+async def async_setup(hass, config):
+    """Register admin-only dashboard actions once, not once per projector."""
+    def projector(call):
+        entry = hass.data.get(DOMAIN, {}).get(call.data["entry_id"])
+        if not entry:
+            raise HomeAssistantError("Projector entry is not loaded")
+        return entry["projector"]
+
+    async def dashboard_active(call):
+        await projector(call).async_dashboard_active(call.data.get("refresh", False))
+
+    async def apply(call):
+        await projector(call).async_apply_image_adjustments(call.data["changes"])
+
+    ranges = {vol.Optional(name): vol.All(int, vol.Range(min=low, max=high))
+              for name, (low, high) in LEVEL_RANGES.items()}
+    async_register_admin_service(hass, DOMAIN, "dashboard_active", dashboard_active,
+                                 schema=vol.Schema({vol.Required("entry_id"): str,
+                                                    vol.Optional("refresh", default=False): bool}))
+    async_register_admin_service(hass, DOMAIN, "apply_image_adjustments", apply,
+                                 schema=vol.Schema({vol.Required("entry_id"): str,
+                                                    vol.Required("changes"): vol.All(dict, vol.Length(min=1), vol.Schema(ranges))}))
+    return True
 
 async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Set up ViewSonic Projector from a config entry."""
@@ -21,7 +49,11 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     hass.data[DOMAIN].setdefault(config_entry.entry_id, def_data_dict)
 
     # Ensure async_forward_entry_setup is awaited
-    await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor", "select", "button", "sensor", "switch"])
+    try:
+        await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor", "select", "button", "sensor", "switch"])
+    except Exception:
+        hass.data[DOMAIN].pop(config_entry.entry_id, None)
+        raise
 
     try:
         await async_refresh_panel(hass)

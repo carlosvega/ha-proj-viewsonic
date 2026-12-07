@@ -39,7 +39,7 @@ class ViewSonicProjectorOptionsFlow(config_entries.OptionsFlow):
 
     def __init__(self, entry):
         """Initialize options flow."""
-        self.entry = entry
+        self._entry = entry
 
     async def async_step_init(self, user_input=None):
         """Manage the options."""
@@ -52,15 +52,15 @@ class ViewSonicProjectorOptionsFlow(config_entries.OptionsFlow):
             {
                 vol.Optional(
                     "host",
-                    default=self.entry.options.get("host", self.entry.data["host"]),
+                    default=self._entry.options.get("host", self._entry.data["host"]),
                 ): str,
                 vol.Optional(
                     "model",
-                    default=self.entry.options.get("model", self.entry.data.get("model", "unknown")),
+                    default=self._entry.options.get("model", self._entry.data.get("model", "unknown")),
                 ): selector({"select": {"options": PROJECTOR_MODELS_LIST, "mode": "dropdown"}}),
                 vol.Optional(
                     "reduce traffic",
-                    default=self.entry.options.get("reduce traffic", False)
+                    default=self._entry.options.get("reduce traffic", self._entry.data.get("reduce traffic", False))
                 ): bool,
             }
         )

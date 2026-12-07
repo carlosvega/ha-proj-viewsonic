@@ -51,6 +51,9 @@ def decode_diagnostic(name, response):
     if payload is None:
         return None
     if name == "Firmware version":
+        # PX749-4K hardware-confirmed mapping; do not extrapolate.
+        if payload == bytes.fromhex("01 00 07 39"):
+            return "v1.01"
         # Some firmware returns numeric version components, not ASCII.
         # Preserve ambiguous encodings as hex rather than invent a version.
         ascii_value = payload.rstrip(b'\x00')
@@ -67,3 +70,48 @@ def decode_diagnostic(name, response):
     if name == "Operating temperature":
         return value / 10
     return None
+
+# PX749-4K user guide: brightness 0–100, contrast -50–50,
+# sharpness 0–31, H/V keystone -40–40.
+LEVEL_RANGES = {
+    "Brightness": (0, 100), "Contrast": (-50, 50),
+    "Sharpness": (0, 31), "Vertical keystone": (-40, 40),
+    "Horizontal keystone": (-40, 40),
+}
+ACK = bytes.fromhex("03 14 00 00 00 14")
+REJECTED = bytes.fromhex("00 14 00 00 00 14")
+
+async def adjust_level(name, target, send, progress, pause):
+    """Read, adjust in bounded chunks, and verify; never retry uncertain writes."""
+    low, high = LEVEL_RANGES[name]
+    if type(target) is not int or not low <= target <= high:
+        raise ValueError(f"{name}: invalid target {target}")
+    group, code, size, signed = LEVELS[name]
+    async def read():
+        value = decode(await send(query(group, code)), size, signed)
+        if value is None or not low <= value <= high:
+            raise ValueError(f"{name}: no valid readback")
+        progress(value)
+        return value
+    actual = await read()
+    remaining = high - low
+    while actual != target:
+        direction = 1 if target > actual else 0
+        count = min(5, abs(target - actual), remaining)
+        if not count:
+            raise ValueError(f"{name}: adjustment limit reached")
+        for _ in range(count):
+            response = await send(write(group, code, direction))
+            if response != ACK:
+                raise ValueError(f"{name}: command rejected or unconfirmed; read again before retry")
+            remaining -= 1
+            await pause(0.1)
+        previous = actual
+        actual = await read()
+        if actual == target:
+            return actual
+        if (direction and actual <= previous) or (not direction and actual >= previous):
+            raise ValueError(f"{name}: acknowledged commands did not change value")
+        if (direction and actual > target) or (not direction and actual < target):
+            raise ValueError(f"{name}: target crossed; check step size")
+    return actual

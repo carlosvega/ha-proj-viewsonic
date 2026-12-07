@@ -69,5 +69,47 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(p.decode(bytes.fromhex("05 14 00 03 00 00 00 12 29")),18)
         self.assertIsNone(p.decode(bytes.fromhex("00 14 00 00 00 14")))
 
+class AdjustmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grouped_target(self):
+        actual = 48
+        packets = []
+        seen = []
+        async def send(packet):
+            nonlocal actual
+            packets.append(packet)
+            if packet == p.query(0x12, 3):
+                body = bytes([0x14,0,4,0,0,0,actual,0])
+                return bytes([5])+body+bytes([sum(body)%256])
+            actual += 1 if packet == p.write(0x12, 3, 1) else -1
+            return p.ACK
+        async def pause(_):
+            pass
+        self.assertEqual(await p.adjust_level("Brightness", 55, send, seen.append, pause), 55)
+        self.assertEqual(seen, [48,53,55])
+        self.assertEqual(packets.count(p.write(0x12,3,1)),7)
+        self.assertEqual(await p.adjust_level("Brightness", 55, send, seen.append, pause),55)
+        self.assertEqual(packets.count(p.write(0x12,3,1)),7)
+
+    async def test_rejection_does_not_repeat(self):
+        packets = []
+        async def send(packet):
+            packets.append(packet)
+            if packet == p.query(0x12,3):
+                return bytes.fromhex("05 14 00 04 00 00 00 32 00 4a")
+            return p.REJECTED
+        async def pause(_):
+            pass
+        with self.assertRaisesRegex(ValueError,"rejected"):
+            await p.adjust_level("Brightness", 55, send, lambda _:None, pause)
+        self.assertEqual(len(packets),2)
+        with self.assertRaises(ValueError):
+            await p.adjust_level("Brightness",101,send,lambda _:None,pause)
+        self.assertEqual(len(packets),2)
+
+    def test_confirmed_firmware(self):
+        payload = bytes.fromhex("01 00 07 39")
+        body = bytes([0x14,0,6,0,0,0])+payload
+        self.assertEqual(p.decode_diagnostic("Firmware version",bytes([5])+body+bytes([sum(body)%256])),"v1.01")
+
 if __name__ == "__main__":
     unittest.main()

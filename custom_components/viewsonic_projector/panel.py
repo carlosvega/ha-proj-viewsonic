@@ -30,7 +30,7 @@ async def async_refresh_panel(hass):
         hass, frontend_url_path=PANEL_PATH,
         webcomponent_name="viewsonic-control-panel",
         sidebar_title="ViewSonic", sidebar_icon="mdi:projector",
-        module_url=STATIC_URL + "?v=1.1.0-beta.6",
+        module_url=STATIC_URL + "?v=1.1.0-beta.7",
         require_admin=True, config={"integration": DOMAIN},
     )
     hass.data[PANEL_KEY] = True
