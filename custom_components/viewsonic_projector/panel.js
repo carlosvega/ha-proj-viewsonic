@@ -8,6 +8,9 @@ class ViewSonicControlPanel extends HTMLElement {
     this.busy = false;
     this.selected = "";
     this._loaded = false;
+    this.historyCache = new Map();
+    this.days = 7;
+    this.snapshotText = "";
   }
   set hass(value) {
     this._hass = value;
@@ -36,7 +39,7 @@ class ViewSonicControlPanel extends HTMLElement {
   label(e) { return e.name||e.original_name||this.state(e)?.attributes.friendly_name||e.entity_id; }
   available(e) {
     const s=this.state(e);
-    return !e.disabled_by && !!s && !["unavailable","unknown"].includes(s.state);
+    return !e.disabled_by && !!s && s.state !== "unavailable" && (s.state !== "unknown" || e.entity_id.startsWith("button."));
   }
   async action(e, service, data={}) {
     if(this.busy||!this.available(e)) return;
@@ -67,6 +70,71 @@ class ViewSonicControlPanel extends HTMLElement {
     const r=this.node("div",undefined,"row");
     r.append(this.node("span",label,"label")); root.append(r); return r;
   }
+
+  async loadHistory(player,temp,cacheKey) {
+    const end=Date.now(), start=end-this.days*86400000;
+    this.historyCache.set(cacheKey,{loading:true});
+    try {
+      const ids=[player.entity_id,...(temp?[temp.entity_id]:[])];
+      const result=await this._hass.callApi("GET","history/period/"+encodeURIComponent(new Date(start).toISOString())+"?end_time="+encodeURIComponent(new Date(end).toISOString())+"&filter_entity_id="+encodeURIComponent(ids.join(","))+"&no_attributes");
+      const rows=id=>(result.find(a=>a[0]?.entity_id===id)||[]).map(r=>({t:Date.parse(r.last_updated||r.last_changed),v:r.state})).filter(r=>Number.isFinite(r.t)).sort((a,b)=>a.t-b.t);
+      this.historyCache.set(cacheKey,{start,end,power:rows(player.entity_id),temp:temp?rows(temp.entity_id):[]});
+    }catch(e){this.historyCache.set(cacheKey,{error:e.message||String(e)});}
+    if(!this.shadowRoot.activeElement&&!this.busy)this.render();
+  }
+  renderAnalytics(main,player,temp) {
+    const section=this.section(main,"Usage analytics");section.style.marginTop="16px";
+    const controls=this.node("div",undefined,"toolbar");section.append(controls);
+    for(const d of [1,7,30])controls.append(this.button(d+" days",()=>{this.days=d;this.render();},this.days===d));
+    const key=player.entity_id+":"+this.days;
+    controls.append(this.button("Refresh history",()=>{this.historyCache.delete(key);this.render();}));
+    const h=this.historyCache.get(key);
+    if(!h){section.append(this.node("p","Loading recorder history…"));this.loadHistory(player,temp,key);return;}
+    if(h.loading){section.append(this.node("p","Loading recorder history…"));return;}
+    if(h.error){section.append(this.node("p","History unavailable: "+h.error,"error"));return;}
+    const buckets=Array(24).fill(0),sessions=[];
+    let active=null,observed=0;
+    const tz=this._hass.config.time_zone;
+    const hourFormat=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",hourCycle:"h23"});
+    for(let i=0;i<h.power.length;i++){
+      const p=h.power[i],a=Math.max(h.start,p.t),b=Math.min(h.end,h.power[i+1]?.t??h.end);
+      if(b<=a)continue;
+      if(p.v==="on"){
+        if(active===null)active={start:a,end:b,complete:p.t>h.start&&i>0&&h.power[i-1].v==="off"};
+        else active.end=b;
+        for(let t=a;t<b;){const next=Math.min(b,Math.floor(t/60000)*60000+60000);buckets[Number(hourFormat.format(new Date(t)))]+=(next-t)/3600000;t=next;}
+      }else if(active){sessions.push(active);active=null;}
+      if(p.v==="on"||p.v==="off")observed+=(b-a)/3600000;
+    }
+    if(active)sessions.push(active);
+    const total=buckets.reduce((a,b)=>a+b,0);
+    section.append(this.node("p","Recorded on-time: "+total.toFixed(2)+" h · known power history: "+observed.toFixed(1)+" h · "+tz));
+    const valid=h.temp.filter(p=>p.t>=h.start&&p.t<=h.end&&p.v!==""&&Number.isFinite(Number(p.v)));
+    const times=valid.map(p=>[p.t,Number(p.v)]);
+    this.plot(section,"Temperature over time (°C, provisional)",times,"Time","°C",false,true);
+    const bars=buckets.map((v,i)=>[i,v]);
+    if(observed>0)this.plot(section,"Operating hours by local hour of day",bars,"Hour of day","Hours",true,false);
+    else section.append(this.node("p","No recorded power history."));
+    const scatter=[];
+    for(const session of sessions.filter(s=>s.complete))for(const p of valid)if(p.t>=session.start&&p.t<session.end)scatter.push([(p.t-session.start)/3600000,Number(p.v)]);
+    this.plot(section,"Temperature vs elapsed hours in an on-session",scatter,"Hours since switch-on","°C",false,false,true);
+    section.append(this.node("p","History depends on Recorder retention and exclusions. Unknown/offline intervals are not counted. Sessions already on at the history boundary are excluded from warm-up analysis. Temperature conversion is provisional; recorder samples may be irregular.","muted"));
+  }
+  plot(parent,title,points,xlabel,ylabel,bars=false,dates=false,scatter=false) {
+    parent.append(this.node("h3",title));
+    if(!points.length){parent.append(this.node("p","No usable history yet.","muted"));return;}
+    const ns="http://www.w3.org/2000/svg";
+    const svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox","0 0 640 230");svg.style.width="100%";svg.setAttribute("role","img");svg.setAttribute("aria-label",title);
+    const add=(tag,attrs,text)=>{const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;svg.append(e);return e;};
+    const minX=bars?-0.5:Math.min(...points.map(p=>p[0])),maxX=bars?23.5:Math.max(...points.map(p=>p[0]));
+    const minY=bars?0:Math.min(...points.map(p=>p[1])),maxY=Math.max(...points.map(p=>p[1]));
+    const x=v=>56+(v-minX)/(maxX-minX||1)*558,y=v=>182-(v-minY)/(maxY-minY||1)*154;
+    for(let i=0;i<=4;i++){const v=minY+(maxY-minY)*i/4;add("line",{x1:56,x2:614,y1:y(v),y2:y(v),stroke:"currentColor",opacity:.15});add("text",{x:49,y:y(v)+4,"text-anchor":"end","font-size":11,fill:"currentColor"},v.toFixed(1));}
+    for(let i=0;i<=(bars?6:4);i++){const v=bars?Math.min(23,i*4):minX+(maxX-minX)*i/4;add("text",{x:x(v),y:199,"text-anchor":"middle","font-size":10,fill:"currentColor"},dates?new Date(v).toLocaleString(undefined,{timeZone:this._hass.config.time_zone,month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}):v.toFixed(bars?0:1));}
+    if(bars){for(const [a,b] of points){const e=add("rect",{x:x(a)-9,y:y(b),width:18,height:Math.max(0,182-y(b)),fill:"var(--primary-color)"});const tip=document.createElementNS(ns,"title");tip.textContent=a+":00 — "+b.toFixed(2)+" h";e.append(tip);}}
+    else {for(const [a,b] of points){const e=add("circle",{cx:x(a),cy:y(b),r:scatter?3:2,fill:"var(--primary-color)",opacity:scatter?.55:.9});const tip=document.createElementNS(ns,"title");tip.textContent=(dates?new Date(a).toLocaleString():a.toFixed(2)+" h")+" : "+b; e.append(tip);}}
+    add("text",{x:335,y:222,"text-anchor":"middle","font-size":12,fill:"currentColor"},xlabel+" · "+ylabel);parent.append(svg);
+  }
   render() {
     if(!this._hass) return;
     const root=this.shadowRoot; root.replaceChildren();
@@ -83,7 +151,7 @@ class ViewSonicControlPanel extends HTMLElement {
     root.append(style);
     const header=this.node("header");
     const menu=this.node("ha-menu-button"); menu.hass=this._hass; menu.narrow=this._narrow; header.append(menu,this.node("h1","ViewSonic control"));
-    header.append(this.button("Refresh",()=>this.load())); root.append(header);
+    header.append(this.button("Refresh",()=>{this.historyCache.clear();this.load();})); root.append(header);
     const main=this.node("main"); root.append(main);
     if(this.error) main.append(this.node("p",this.error,"error"));
     const players=this.entries.filter(e=>e.entity_id.startsWith("media_player."));
@@ -138,8 +206,10 @@ class ViewSonicControlPanel extends HTMLElement {
     }
     diagnostics.append(this.button("Copy diagnostic snapshot",async()=>{
       const snapshot={time:new Date().toISOString(),entities:entities.map(e=>({name:this.label(e),domain:e.entity_id.split(".")[0],disabled:!!e.disabled_by,state:this.state(e)?.state,unit:this.state(e)?.attributes.unit_of_measurement}))};
-      try{await navigator.clipboard.writeText(JSON.stringify(snapshot,null,2));this.error="Diagnostic snapshot copied.";}catch(err){this.error="Clipboard unavailable: "+err.message;}this.render();
+      this.snapshotText=JSON.stringify(snapshot,null,2);try{await navigator.clipboard.writeText(this.snapshotText);this.error="Diagnostic snapshot copied.";}catch(err){this.error="Select and copy the diagnostic text below.";}this.render();
     }));
+    if(this.snapshotText){const ta=this.node("textarea");ta.value=this.snapshotText;ta.readOnly=true;ta.rows=8;ta.style.width="100%";diagnostics.append(ta,this.button("Select text",()=>{ta.focus();ta.select();}));}
+    this.renderAnalytics(main,player,sensors.find(e=>key(e).endsWith("_operating_temperature")));
     const disabled=entities.filter(e=>e.disabled_by).length;
     if(disabled)main.append(this.node("p",disabled+" entities are disabled in Home Assistant. Enable them in Settings → Devices & services → Entities, then refresh this panel.","muted"));
     main.append(this.node("p","Experimental controls: availability depends on model, firmware and power state. The panel uses existing Home Assistant entities and does not send raw commands.","muted"));
