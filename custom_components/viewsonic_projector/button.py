@@ -28,6 +28,7 @@ class ProjectorButton(ButtonEntity):
         if self.packet[6:8] == bytes([2,4]):
             # Remote navigation is latency-sensitive; normal polling or
             # explicit dashboard Refresh will reconcile OSD changes.
+            return
         for name, (group, code, _, _) in LEVELS.items():
             if self.packet[6:8] == bytes([group, code]):
                 entity = self.p._level_entities.get(name)
