@@ -10,7 +10,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
         async_add_entities([ProjectorSensor(p,n,s) for n,s in LEVELS.items()] + [DiagnosticSensor(p,n,s) for n,s in DIAGNOSTICS.items()])
 
 class ProjectorSensor(SensorEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
 
     def __init__(self,p,name,spec):
         self.p,self.spec = p,spec
@@ -24,7 +24,7 @@ class ProjectorSensor(SensorEntity):
         self._attr_available = self._attr_native_value is not None
 
 class DiagnosticSensor(SensorEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, p, name, spec):
