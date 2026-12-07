@@ -33,7 +33,7 @@ class ProjectorSelect(SelectEntity):
             self._last_poll = 0
             return
         now = time.monotonic()
-        if self._writing or now - self._last_poll < (5 if self._attr_name == "Picture mode" else 15):
+        if self._writing or now - self._last_poll < (5 if self._attr_name in ("Picture mode", "Lamp mode") else 15):
             return
         self._last_poll = now
         await self._read()
@@ -42,10 +42,14 @@ class ProjectorSelect(SelectEntity):
         value = decode(await self.p._send_command(query(self.group,self.code)))
         if self._attr_name == "HDR" and value in (0,1):
             value = 1-value
-        self._attr_current_option = next((k for k,v in self.mapping.items() if v==value),None)
-        self._attr_available = self._attr_current_option is not None
-        self._attr_extra_state_attributes = {"raw_mode_code": value}
-        return self._attr_current_option
+        actual = next((k for k,v in self.mapping.items() if v==value),None)
+        if value is None:
+            self._attr_extra_state_attributes = {"stale": True, "raw_mode_code": None}
+            return None
+        self._attr_current_option = actual
+        self._attr_available = actual is not None
+        self._attr_extra_state_attributes = {"raw_mode_code": value, "stale": False}
+        return actual
 
     async def async_select_option(self, option):
         self._writing = True
