@@ -7,6 +7,7 @@ from datetime import timedelta
 from homeassistant.components.media_player import MediaPlayerEntity # type: ignore
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature, MediaPlayerState # type: ignore
 from homeassistant.helpers.entity import DeviceInfo # type: ignore
+from .protocol import decode
 from .const import DOMAIN, CMD_LIST, STATUS_LIST, CONF_HOST, CONF_NAME, SOURCE_STATES, PROJECTOR_MODELS, INTERVALS
 
 _LOGGER = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ class ViewSonicProjector(MediaPlayerEntity):
     @property
     def icon(self):
         """Return a custom icon based on power state."""
-        if self._attr_state == MediaPlayerState.ON:
+        if self._attr_state == MediaPlayerState.ON and self._state_change is None:
             return "mdi:projector"  # Custom icon when ON
         return "mdi:projector-off"  # Custom icon when OFF
     
@@ -166,7 +167,9 @@ class ViewSonicProjector(MediaPlayerEntity):
         source_status = await self._send_command(CMD_LIST['src?'])  # Query projector source status
         if source_status:
             try:
-                self._attr_source = SOURCE_STATES[source_status[7]]
+                value = decode(source_status)
+                if value is not None:
+                    self._attr_source = SOURCE_STATES[value]
             except IndexError:
                 if self._process_response(source_status):
                     self._attr_source = None
@@ -192,8 +195,9 @@ class ViewSonicProjector(MediaPlayerEntity):
         vol_status = await self._send_command(CMD_LIST['volume?'])  # Query projector volume status
         if vol_status:
             try:
-                vol_status = vol_status[7]
-                self._attr_volume_level = vol_status / self._max_vol
+                value = decode(vol_status)
+                if value is not None and 0 <= value <= self._max_vol:
+                    self._attr_volume_level = value / self._max_vol
             except IndexError:
                 if self._process_response(vol_status):
                     self._attr_volume_level = None
@@ -238,7 +242,7 @@ class ViewSonicProjector(MediaPlayerEntity):
             started = time.monotonic()
             _LOGGER.debug('TX %s', command.hex(' '))
             self._sock.sendall(command)
-            response = self._sock.recv(1024)
+            response = self._recv_frame()
             _LOGGER.debug('RX %s elapsed_ms=%.1f', response.hex(' '), (time.monotonic()-started)*1000)
             if not response:
                 self._close_socket()
@@ -249,10 +253,29 @@ class ViewSonicProjector(MediaPlayerEntity):
             self._close_socket()
             return None
 
+    def _recv_frame(self):
+        """Read one complete response even if TCP splits it."""
+        def exact(count):
+            data = bytearray()
+            while len(data) < count:
+                chunk = self._sock.recv(count - len(data))
+                if not chunk:
+                    raise OSError("Projector closed the connection")
+                data.extend(chunk)
+            return bytes(data)
+        header = exact(4)
+        if header[1:3] != bytes([0x14, 0]) or header[0] not in (0, 3, 5):
+            raise OSError("Unexpected projector frame header")
+        response = header + exact(header[3] + 2)
+        if sum(response[1:-1]) % 256 != response[-1]:
+            raise OSError("Invalid projector checksum")
+        return response
+
     async def _execute_command(self, command):
         response = await self._send_command(command)
         if self._process_response(response) != 'cmd_ack':
-            raise HomeAssistantError('Projector did not acknowledge the command')
+            raw = response.hex(' ') if response else 'no response'
+            raise HomeAssistantError(f'Projector rejected or did not acknowledge command: {raw}')
 
     async def _send_command(self, command):
         async with self._command_lock:
