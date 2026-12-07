@@ -12,7 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         async_add_entities(buttons)
 
 class ProjectorButton(ButtonEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
 
     def __init__(self,p,name,packet):
         self.p,self.packet = p,packet
