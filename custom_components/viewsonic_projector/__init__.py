@@ -3,6 +3,7 @@ import logging
 import voluptuous as vol
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers import config_validation as cv
 from .protocol import LEVEL_RANGES
 from homeassistant.config_entries import ConfigEntry # type: ignore
 from homeassistant.core import HomeAssistant # type: ignore
@@ -12,6 +13,7 @@ from .media_player import ViewSonicProjector
 from .panel import async_refresh_panel
 
 _LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass, config):
     """Register admin-only dashboard actions once, not once per projector."""

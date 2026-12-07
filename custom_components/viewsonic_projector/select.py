@@ -6,7 +6,7 @@ from homeassistant.components.select import SelectEntity
 
 SCAN_INTERVAL = timedelta(seconds=5)
 from .const import DOMAIN
-from .protocol import MODES, query, write, decode
+from .protocol import MODES, query, write, decode, REJECTED
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if entry.options.get("model", entry.data.get("model")) == "px749-4k":
@@ -41,7 +41,13 @@ class ProjectorSelect(SelectEntity):
         await self._read()
 
     async def _read(self):
-        value = decode(await self.p._send_command(query(self.group,self.code)))
+        response = await self.p._send_command(query(self.group,self.code))
+        raw_value = decode(response)
+        value = raw_value
+        if response == REJECTED:
+            self._attr_available = False
+            self._attr_extra_state_attributes = {"stale": True, "raw_mode_code": None, "unavailable_reason": "Disabled in current projector mode"}
+            return None
         if self._attr_name == "HDR" and value in (0,1):
             value = 1-value
         actual = next((k for k,v in self.mapping.items() if v==value),None)
@@ -50,7 +56,7 @@ class ProjectorSelect(SelectEntity):
             return None
         self._attr_current_option = actual
         self._attr_available = True
-        self._attr_extra_state_attributes = {"raw_mode_code": value, "stale": False}
+        self._attr_extra_state_attributes = {"raw_mode_code": raw_value, "stale": False}
         return actual
 
     async def async_select_option(self, option):
@@ -66,13 +72,15 @@ class ProjectorSelect(SelectEntity):
                 await self._read()
                 self.async_write_ha_state()
                 if self._attr_name == "Picture mode":
-                    raise HomeAssistantError(f"{exc}. Try another input or the physical/virtual remote; direct mode selection may be restricted.") from exc
+                    raise HomeAssistantError(f"{exc}. Check whether Color Mode is greyed out in the OSD; try SDR or another input.") from exc
                 raise
             for delay in (0.5, 1, 2):
                 await asyncio.sleep(delay)
                 actual = await self._read()
                 self.async_write_ha_state()
                 if actual == option:
+                    if self._attr_name in ("Picture mode", "HDR"):
+                        self.p.invalidate_controls()
                     return
             raise HomeAssistantError(f"Requested {option}, projector reports {actual}")
         finally:

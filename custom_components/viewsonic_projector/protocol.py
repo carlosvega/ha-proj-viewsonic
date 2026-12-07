@@ -60,7 +60,8 @@ def decode_diagnostic(name, response):
         if ascii_value and all(32 <= x <= 126 for x in ascii_value):
             return ascii_value.decode("ascii")
         return "hex:" + payload.hex(" ")
-    if name == "Operating temperature" and len(payload) == 8 and payload[4:] == bytes(4):
+    # V1.5 page 27, note 1: the first four payload bytes encode tenths of a degree.
+    if name == "Operating temperature" and len(payload) == 8:
         payload = payload[:4]
     if len(payload) != 4:
         return None

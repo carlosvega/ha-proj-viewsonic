@@ -106,6 +106,20 @@ class AdjustmentTests(unittest.IsolatedAsyncioTestCase):
             await p.adjust_level("Brightness",101,send,lambda _:None,pause)
         self.assertEqual(len(packets),2)
 
+    async def test_no_progress_and_timeout(self):
+        for response, error in [(p.ACK, "did not change"), (None, "unconfirmed")]:
+            packets = []
+            async def send(packet):
+                packets.append(packet)
+                if packet == p.query(0x12,3):
+                    return bytes.fromhex("05 14 00 04 00 00 00 32 00 4a")
+                return response
+            async def pause(_):
+                pass
+            with self.assertRaisesRegex(ValueError,error):
+                await p.adjust_level("Brightness",55,send,lambda _:None,pause)
+            self.assertEqual(len(packets), 7 if response == p.ACK else 2)
+
     def test_confirmed_firmware(self):
         payload = bytes.fromhex("01 00 07 39")
         body = bytes([0x14,0,6,0,0,0])+payload

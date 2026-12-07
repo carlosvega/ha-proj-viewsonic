@@ -1,0 +1,33 @@
+dashboard_active:
+  name: Dashboard active
+  description: Renew the dashboard polling lease, optionally refresh current controls.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Loaded ViewSonic integration entry ID.
+      required: true
+      selector:
+        text:
+    refresh:
+      name: Refresh
+      description: Read current power and available control values immediately.
+      default: false
+      selector:
+        boolean:
+apply_image_adjustments:
+  name: Apply image adjustments
+  description: Move selected image settings to integer target values and verify readback.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Loaded PX749-4K integration entry ID.
+      required: true
+      selector:
+        text:
+    changes:
+      name: Target values
+      description: Map of documented image setting names to integer targets. Only include changed settings.
+      required: true
+      example: '{"Brightness": 55, "Contrast": 2}'
+      selector:
+        object:

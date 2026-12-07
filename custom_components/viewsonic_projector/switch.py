@@ -34,12 +34,18 @@ class BlankSwitch(SwitchEntity):
         self._attr_is_on = value == 1 if self._attr_available else None
 
     async def async_turn_on(self,**kwargs):
+        if self.p.state != "on" or self.p._state_change:
+            from homeassistant.exceptions import HomeAssistantError
+            raise HomeAssistantError("Projector is not ready")
         await self.p._execute_command(write(0x12,9,1))
         self._last_poll = None
         await self.async_update()
         self.async_write_ha_state()
 
     async def async_turn_off(self,**kwargs):
+        if self.p.state != "on" or self.p._state_change:
+            from homeassistant.exceptions import HomeAssistantError
+            raise HomeAssistantError("Projector is not ready")
         await self.p._execute_command(write(0x12,9,0))
         self._last_poll = None
         await self.async_update()

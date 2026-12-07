@@ -25,6 +25,9 @@ class ProjectorButton(ButtonEntity):
         if self.p.state != 'on' or self.p._state_change or self.p._adjusting:
             raise HomeAssistantError('Projector not ready or adjustments running')
         await self.p._execute_command(self.packet)
+        if self.packet[6:8] == bytes([2,4]):
+            # Remote navigation may alter OSD settings; let the next poll refresh them.
+            self.p.invalidate_controls()
         for name, (group, code, _, _) in LEVELS.items():
             if self.packet[6:8] == bytes([group, code]):
                 entity = self.p._level_entities.get(name)

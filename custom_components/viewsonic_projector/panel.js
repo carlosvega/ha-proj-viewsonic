@@ -19,19 +19,23 @@ class ViewSonicControlPanel extends HTMLElement {
     this.drafts = new Map();
     this.applying = false;
     this._pointerActive = false;
+    this._releasePointer=()=>{this._pointerActive=false;this.requestRender();};
     this.shadowRoot.addEventListener("pointerdown",()=>{this._pointerActive=true;});
     for(const event of ["pointerup","pointercancel","lostpointercapture"])this.shadowRoot.addEventListener(event,()=>{this._pointerActive=false;this.requestRender();});
     this.addEventListener("focusout",()=>setTimeout(()=>this.requestRender(),0));
     this.shadowRoot.addEventListener("pointerup",()=>setTimeout(()=>this.requestRender(),0));
   }
   set hass(value) {
+    const previous=this._hass;
     this._hass = value;
     if (!this._loaded) { this._loaded = true; this.load(); }
-    else this.requestRender();
+    else if(!previous||this.entries.some(e=>previous.states[e.entity_id]!==value.states[e.entity_id]))this.requestRender();
   }
-  set narrow(value) { this._narrow = value; }
+  set narrow(value) { this._narrow = value; this.requestRender(); }
   connectedCallback() {
     if (this._hass) this.load();
+    window.addEventListener("pointerup",this._releasePointer);
+    window.addEventListener("pointercancel",this._releasePointer);
     clearInterval(this.activeTimer);
     this.activeTimer=setInterval(()=>this.activate(false),20000);
     clearInterval(this.historyTimer);
@@ -45,6 +49,8 @@ class ViewSonicControlPanel extends HTMLElement {
     },60000);
   }
   disconnectedCallback(){
+    window.removeEventListener("pointerup",this._releasePointer);
+    window.removeEventListener("pointercancel",this._releasePointer);
     clearInterval(this.historyTimer);
     clearInterval(this.activeTimer);
     this.activeTimer=null;
@@ -100,16 +106,17 @@ class ViewSonicControlPanel extends HTMLElement {
     const s=this.state(e);
     return !e.disabled_by && !!s && s.state !== "unavailable" && (s.state !== "unknown" || e.entity_id.startsWith("button.") || e.entity_id.startsWith("select."));
   }
+  controlsLocked(){return this.busy||this.applying||!!this._hass?.states[this.selected]?.attributes.image_adjustments_busy;}
   async action(e, service, data={}) {
     if(service==="press"){this.enqueuePress(e);return;}
-    if(this.busy||this.applying||this.pressRunning||!this.available(e)) return;
+    if(this.controlsLocked()||this.pressRunning||!this.available(e)) return;
     this.busy=true; this.error=""; this.render();
     try { await this._hass.callService(e.entity_id.split(".")[0],service,{entity_id:e.entity_id,...data}); }
     catch(err) { this.error=err.message||String(err); }
     finally { this.busy=false; this.render(); this.activate(false); }
   }
   enqueuePress(e){
-    if(this.busy||this.applying||!this.available(e))return;
+    if(this.controlsLocked()||!this.available(e))return;
     if(this.pendingPresses.length>=12){this.error="Command queue full; allow pending commands to finish.";this.requestRender();return;}
     this.pendingPresses.push(e);
     this.requestRender();
@@ -129,11 +136,11 @@ class ViewSonicControlPanel extends HTMLElement {
         }
         this.requestRender();
       }
-    }finally{this.pressRunning=false;this.requestRender();}
+    }finally{this.pressRunning=false;this.requestRender();this.activate(false);}
   }
-  button(text, fn, disabled=false) {
+  button(text, fn, disabled=false, queueable=false) {
     const b=this.node("button",text);
-    b.disabled=disabled||this.busy||this.applying;
+    b.disabled=disabled||this.controlsLocked()||(!queueable&&this.pressRunning);
     b.addEventListener("click",fn);
     return b;
   }
@@ -142,7 +149,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const placeholder=this.node("option","Select…"); placeholder.value=""; placeholder.disabled=true; el.append(placeholder);
     for(const option of options||[]) { const n=this.node("option",option); n.value=option; el.append(n); }
     el.value=options?.includes(value)?value:"";
-    el.disabled=disabled||this.busy||this.applying||this.pressRunning||!options?.length;
+    el.disabled=disabled||this.controlsLocked()||this.pressRunning||!options?.length;
     el.addEventListener("change",()=>fn(el.value));
     return el;
   }
@@ -194,14 +201,14 @@ class ViewSonicControlPanel extends HTMLElement {
     section.append(this.node("p","Recorded on-time: "+total.toFixed(2)+" h · known power history: "+observed.toFixed(1)+" h · "+tz));
     const valid=h.temp.filter(p=>p.t>=h.start&&p.t<=h.end&&p.v!==""&&Number.isFinite(Number(p.v)));
     const times=valid.map(p=>[p.t,Number(p.v)]);
-    this.plot(section,"Temperature over time (°C, provisional)",times,"Time","°C",false,true);
+    this.plot(section,"Temperature over time (°C)",times,"Time","°C",false,true);
     const bars=buckets.map((v,i)=>[i,v]);
     if(observed>0)this.plot(section,"Operating hours by local hour of day",bars,"Hour of day","Hours",true,false);
     else section.append(this.node("p","No recorded power history."));
     const scatter=[];
     for(const session of sessions.filter(s=>s.complete))for(const p of valid)if(p.t>=session.start&&p.t<session.end)scatter.push([(p.t-session.start)/3600000,Number(p.v)]);
     this.plot(section,"Temperature vs elapsed hours in an on-session",scatter,"Hours since switch-on","°C",false,false,true);
-    section.append(this.node("p","History depends on Recorder retention and exclusions. Unknown/offline intervals are not counted. Sessions already on at the history boundary are excluded from warm-up analysis. Temperature conversion is provisional; recorder samples may be irregular.","muted"));
+    section.append(this.node("p","History depends on Recorder retention and exclusions. Unknown/offline intervals are not counted. Sessions already on at the history boundary are excluded from warm-up analysis. Temperature follows the documented protocol conversion; recorder samples may be irregular. Last-known power during connection loss may overestimate recorded on-time.","muted"));
   }
   plot(parent,title,points,xlabel,ylabel,bars=false,dates=false,scatter=false) {
     parent.append(this.node("h3",title));
@@ -252,13 +259,13 @@ class ViewSonicControlPanel extends HTMLElement {
     const grid=this.node("div",undefined,"grid");main.append(grid);
     const power=this.section(grid,"Power and audio");
     const s=this.state(player), a=s?.attributes||{}, ok=this.available(player);
-    const ready=s?.state==="on"&&!a.power_transition;
+    const ready=s?.state==="on"&&!a.power_transition&&!a.power_stale;
     let r=this.row(power,"Power · "+(a.power_transition==="on"?"warming":a.power_transition==="off"?"cooling":s?.state||"unavailable")+(a.power_stale?" (last known)":""));
     r.append(this.button("On",()=>this.action(player,"turn_on"),!ok||s?.state==="on"||!!a.power_transition),this.button("Off",()=>this.action(player,"turn_off"),!ok||s?.state==="off"||!!a.power_transition));
     r=this.row(power,"Input");
     r.append(this.select(a.source_list,a.source,v=>this.action(player,"select_source",{source:v}),!ok||!ready));
     r=this.row(power,"Volume");
-    const slider=this.node("input");slider.type="range";slider.min="0";slider.max="1";slider.step="0.05";slider.value=a.volume_level??0;slider.disabled=!ok||!ready||a.volume_level==null||this.busy;
+    const slider=this.node("input");slider.type="range";slider.min="0";slider.max="1";slider.step="0.05";slider.value=a.volume_level??0;slider.disabled=!ok||!ready||a.volume_level==null||this.controlsLocked()||this.pressRunning;
     const volume=this.node("span",a.volume_level==null?"—":Math.round(a.volume_level*100)+"%");
     slider.oninput=()=>volume.textContent=Math.round(Number(slider.value)*100)+"%";
     slider.onchange=()=>this.action(player,"volume_set",{volume_level:Number(slider.value)});r.append(slider,volume);
@@ -309,7 +316,7 @@ class ViewSonicControlPanel extends HTMLElement {
     const remote=this.section(grid,"Virtual remote"), pad=this.node("div",undefined,"remote");remote.append(pad);
     for(const [command,label] of [["menu","Menu"],["up","↑"],["exit","Exit"],["left","←"],["enter","OK"],["right","→"],["source","Source"],["down","↓"],["return","Back"],["auto","Auto"]]){
       const e=buttons.find(e=>key(e).endsWith("_remote_"+command));
-      if(e)pad.append(this.button(label,()=>this.action(e,"press"),!this.available(e)||!ready));
+      if(e)pad.append(this.button(label,()=>this.action(e,"press"),!this.available(e)||!ready,true));
       else pad.append(this.node("span"));
     }
     const diagnostics=this.section(grid,"Diagnostics");

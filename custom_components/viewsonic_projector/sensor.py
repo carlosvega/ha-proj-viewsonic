@@ -88,7 +88,7 @@ class DiagnosticSensor(SensorEntity):
         response = await self.p._send_command(query(self.group, self.code))
         value = decode_diagnostic(self._attr_name, response)
         if self._attr_name == "Operating temperature":
-            self._attr_extra_state_attributes = {"interpretation": "provisional: first four bytes / 10"}
+            self._attr_extra_state_attributes = {"interpretation": "V1.5 note 1: first four bytes / 10"}
         elif self._attr_name == "Firmware version":
             payload = diagnostic_payload(response)
             self._attr_extra_state_attributes = {"raw_payload": payload.hex(" ") if payload else None,

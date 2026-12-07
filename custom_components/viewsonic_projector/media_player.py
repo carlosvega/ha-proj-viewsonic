@@ -48,6 +48,7 @@ class ViewSonicProjector(MediaPlayerEntity):
         self._adjustment_results = {}
         self._control_entities = []
         self._level_entities = {}
+        self._unloading = False
         self._power_stale = True
 
     @property
@@ -61,13 +62,19 @@ class ViewSonicProjector(MediaPlayerEntity):
                 "power_stale": self._power_stale,
                 "power_transition": self._state_change}
 
+    def invalidate_controls(self):
+        for entity in self._control_entities:
+            entity._last_poll = None
+
     async def async_dashboard_active(self, refresh=False):
         first = not self.dashboard_active
+        if self._unloading:
+            return
         self._dashboard_until = time.monotonic() + 45
         if (first or refresh) and not self._adjusting:
             self._last_poll = None
             for entity in self._control_entities:
-                entity._last_poll = None if hasattr(entity, "_last_poll") else 0
+                entity._last_poll = None
             if refresh:
                 await self.async_update()
                 self.async_write_ha_state()
@@ -76,7 +83,7 @@ class ViewSonicProjector(MediaPlayerEntity):
                         await entity.async_update_ha_state(force_refresh=True)
 
     async def async_apply_image_adjustments(self, changes):
-        if self._model != "px749-4k" or self.state != "on" or self._state_change:
+        if self._unloading or self._model != "px749-4k" or self.state != "on" or self._state_change or self._power_stale:
             raise HomeAssistantError("Image adjustments require a ready PX749-4K")
         if self._adjusting:
             raise HomeAssistantError("Image adjustments are already running")
@@ -90,8 +97,12 @@ class ViewSonicProjector(MediaPlayerEntity):
         try:
             async with self._command_lock:
                 async def send(packet):
+                    if self._unloading:
+                        raise ValueError("Integration is unloading")
                     return await self.hass.async_add_executor_job(self._send_command_sync, packet)
                 for name, target in changes.items():
+                    if self._unloading:
+                        break
                     result = {"target": target, "status": "applying"}
                     self._adjustment_results = {**self._adjustment_results, name: result}
                     self.async_write_ha_state()
@@ -115,7 +126,8 @@ class ViewSonicProjector(MediaPlayerEntity):
                     self.async_write_ha_state()
         finally:
             self._adjusting = False
-            self.async_write_ha_state()
+            if not self._unloading:
+                self.async_write_ha_state()
 
     @property
     def name(self):
@@ -202,6 +214,7 @@ class ViewSonicProjector(MediaPlayerEntity):
             raise HomeAssistantError(f'Unsupported input: {source}')
         await self._execute_command(CMD_LIST[f'src_{source}'])
         await self.async_update_source()
+        self.invalidate_controls()
         self.async_write_ha_state()
     
     async def async_update(self, now=None):
@@ -285,9 +298,9 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def async_update_power(self):
         pwr_status = await self._send_command(CMD_LIST['pwr?'])  # Query projector power status
-        self._power_stale = not bool(pwr_status)
+        pwr_output = self._process_response(pwr_status)
+        self._power_stale = pwr_output not in ("on", "off", "pwr_warming", "pwr_cooling")
         if pwr_status:
-            pwr_output = self._process_response(pwr_status)
             if pwr_output:
                 match pwr_output:
                     case 'off':
@@ -358,6 +371,8 @@ class ViewSonicProjector(MediaPlayerEntity):
         return response
 
     async def _execute_command(self, command):
+        if self._adjusting or self._unloading:
+            raise HomeAssistantError("Projector busy with image adjustments or unloading")
         response = await self._send_command(command)
         if response == REJECTED:
             raise HomeAssistantError('Projector reports command unavailable in current mode/input')
@@ -367,6 +382,8 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def _send_command(self, command):
         async with self._command_lock:
+            if self._unloading:
+                return None
             return await self.hass.async_add_executor_job(self._send_command_sync, command)
 
     def _close_socket(self):
@@ -386,5 +403,6 @@ class ViewSonicProjector(MediaPlayerEntity):
 
     async def async_will_remove_from_hass(self):
         """Close the persistent connection when removing the entity."""
+        self._unloading = True
         async with self._command_lock:
             await self.hass.async_add_executor_job(self._close_socket)
