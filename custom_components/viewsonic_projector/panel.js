@@ -11,14 +11,46 @@ class ViewSonicControlPanel extends HTMLElement {
     this.historyCache = new Map();
     this.days = 7;
     this.snapshotText = "";
+    this.pendingPresses = [];
+    this.pressRunning = false;
+    this.refreshPending = false;
+    this.historyTimer = null;
+    this.addEventListener("focusout",()=>setTimeout(()=>this.requestRender(),0));
+    this.shadowRoot.addEventListener("pointerup",()=>setTimeout(()=>this.requestRender(),0));
   }
   set hass(value) {
     this._hass = value;
     if (!this._loaded) { this._loaded = true; this.load(); }
-    else if (!this.shadowRoot.activeElement && !this.busy) this.render();
+    else this.requestRender();
   }
   set narrow(value) { this._narrow = value; }
-  connectedCallback() { if (this._hass) this.load(); }
+  connectedCallback() {
+    if (this._hass) this.load();
+    this.historyTimer=setInterval(()=>{
+      if(!this.isConnected||!this.selected)return;
+      const key=this.selected+":"+this.days;
+      if(!this.historyCache.get(key)?.loading){
+        this.historyCache.delete(key);
+        this.requestRender();
+      }
+    },60000);
+  }
+  disconnectedCallback(){
+    clearInterval(this.historyTimer);
+    this.historyTimer=null;
+    this.pendingPresses.length=0;
+  }
+  requestRender(){
+    if(!this.isConnected||this.refreshPending)return;
+    this.refreshPending=true;
+    requestAnimationFrame(()=>{
+      this.refreshPending=false;
+      if(!this.isConnected||this.busy)return;
+      const active=this.shadowRoot.activeElement;
+      if(active?.matches("select, input[type=range], textarea"))return;
+      this.render();
+    });
+  }
   async load() {
     if (!this._hass || this.loading) return;
     this.loading = true;
@@ -42,11 +74,35 @@ class ViewSonicControlPanel extends HTMLElement {
     return !e.disabled_by && !!s && s.state !== "unavailable" && (s.state !== "unknown" || e.entity_id.startsWith("button."));
   }
   async action(e, service, data={}) {
+    if(service==="press"){this.enqueuePress(e);return;}
     if(this.busy||!this.available(e)) return;
     this.busy=true; this.error=""; this.render();
     try { await this._hass.callService(e.entity_id.split(".")[0],service,{entity_id:e.entity_id,...data}); }
     catch(err) { this.error=err.message||String(err); }
     finally { this.busy=false; this.render(); }
+  }
+  enqueuePress(e){
+    if(this.busy||!this.available(e))return;
+    if(this.pendingPresses.length>=12){this.error="Command queue full; allow pending commands to finish.";this.requestRender();return;}
+    this.pendingPresses.push(e);
+    this.requestRender();
+    if(!this.pressRunning)this.drainPresses();
+  }
+  async drainPresses(){
+    this.pressRunning=true;
+    try{
+      while(this.pendingPresses.length&&this.isConnected){
+        const e=this.pendingPresses.shift();
+        try{
+          await this._hass.callService("button","press",{entity_id:e.entity_id});
+        }catch(err){
+          this.error=err.message||String(err);
+          this.pendingPresses.length=0;
+          break;
+        }
+        this.requestRender();
+      }
+    }finally{this.pressRunning=false;this.requestRender();}
   }
   button(text, fn, disabled=false) {
     const b=this.node("button",text);
@@ -80,7 +136,7 @@ class ViewSonicControlPanel extends HTMLElement {
       const rows=id=>(result.find(a=>a[0]?.entity_id===id)||[]).map(r=>({t:Date.parse(r.last_updated||r.last_changed),v:r.state})).filter(r=>Number.isFinite(r.t)).sort((a,b)=>a.t-b.t);
       this.historyCache.set(cacheKey,{start,end,power:rows(player.entity_id),temp:temp?rows(temp.entity_id):[]});
     }catch(e){this.historyCache.set(cacheKey,{error:e.message||String(e)});}
-    if(!this.shadowRoot.activeElement&&!this.busy)this.render();
+    this.requestRender();
   }
   renderAnalytics(main,player,temp) {
     const section=this.section(main,"Usage analytics");section.style.marginTop="16px";
@@ -154,6 +210,7 @@ class ViewSonicControlPanel extends HTMLElement {
     header.append(this.button("Refresh",()=>{this.historyCache.clear();this.load();})); root.append(header);
     const main=this.node("main"); root.append(main);
     if(this.error) main.append(this.node("p",this.error,"error"));
+    if(this.pressRunning)main.append(this.node("p","Sending controls · "+this.pendingPresses.length+" queued","muted"));
     const players=this.entries.filter(e=>e.entity_id.startsWith("media_player."));
     if(!players.length){main.append(this.node("p",this.loading?"Loading projector entities…":"No ViewSonic projectors found. Check the integration and refresh."));return;}
     if(!players.some(e=>e.entity_id===this.selected)) this.selected=players[0].entity_id;
@@ -209,7 +266,19 @@ class ViewSonicControlPanel extends HTMLElement {
       this.snapshotText=JSON.stringify(snapshot,null,2);try{await navigator.clipboard.writeText(this.snapshotText);this.error="Diagnostic snapshot copied.";}catch(err){this.error="Select and copy the diagnostic text below.";}this.render();
     }));
     if(this.snapshotText){const ta=this.node("textarea");ta.value=this.snapshotText;ta.readOnly=true;ta.rows=8;ta.style.width="100%";diagnostics.append(ta,this.button("Select text",()=>{ta.focus();ta.select();}));}
-    this.renderAnalytics(main,player,sensors.find(e=>key(e).endsWith("_operating_temperature")));
+    const historyKey=player.entity_id+":"+this.days;
+    const history=this.historyCache.get(historyKey);
+    const temperature=sensors.find(e=>key(e).endsWith("_operating_temperature"));
+    // Reuse chart DOM until history or selected period actually changes.
+    if(this.analyticsNode&&this.analyticsKey===historyKey&&this.analyticsData===history){
+      main.append(this.analyticsNode);
+    }else{
+      const wrapper=this.node("div");
+      this.renderAnalytics(wrapper,player,temperature);
+      this.analyticsNode=wrapper;this.analyticsKey=historyKey;
+      this.analyticsData=this.historyCache.get(historyKey);
+      main.append(wrapper);
+    }
     const disabled=entities.filter(e=>e.disabled_by).length;
     if(disabled)main.append(this.node("p",disabled+" entities are disabled in Home Assistant. Enable them in Settings → Devices & services → Entities, then refresh this panel.","muted"));
     main.append(this.node("p","Experimental controls: availability depends on model, firmware and power state. The panel uses existing Home Assistant entities and does not send raw commands.","muted"));
