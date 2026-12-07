@@ -23,7 +23,10 @@ Alternatively enable debug logging from the integration menu. Logs contain hex T
 For each test record: model, firmware, HA version, commit SHA, input/HDR mode, initial OSD value, requested action, final OSD value, HA value, PASS/FAIL/UNSUPPORTED, relevant TX/RX log lines. Send the log excerpt and table back for analysis. ACK alone is not proof of the physical effect.
 
 ## Known limitations
-Protocol commands are based on the public V1.5 specification; applicability is not guaranteed. Experimental entities are disabled by default, only provided for PX749-4K configured in entry data. Lamp hours, firmware and temperature are not yet decoded. TCP framing and full HA lifecycle tests remain to be verified. No factory reset or lamp counter reset commands are exposed.
+Protocol commands are based on the public V1.5 specification; applicability is not guaranteed. Experimental entities are disabled by default, only provided for PX749-4K configured in entry data. Lamp hours, firmware and temperature are experimental read-only sensors; model support and firmware payload interpretation require hardware validation. TCP framing and full HA lifecycle tests remain to be verified. No factory reset or lamp counter reset commands are exposed.
 
 ## Offline tests
 From repository root: `python -m unittest discover -s tests -v` and `python -m compileall -q custom_components tests`. These validate protocol vectors and syntax, not the physical device.
+
+## Diagnostic sensors (beta.3)
+Enable Lamp usage, Operating temperature and Firmware version individually. Compare lamp hours and firmware against the projector information menu. Record temperature after warm-up; if the OSD does not expose it, report the raw RX response rather than marking it verified. Firmware may show hex bytes until the encoding is confirmed. Lamp hours are polled every 15 minutes, temperature every 60 seconds, firmware hourly, with failed queries retried after 60 seconds (subject to HA polling). These sensors never send writes.
