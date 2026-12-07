@@ -47,7 +47,7 @@ class ProtocolTests(unittest.TestCase):
     def test_diagnostic_responses(self):
         def frame(payload):
             body = bytes([0x14,0,len(payload)+2,0,0,0]) + payload
-            return bytes([len(payload)+4]) + body + bytes([sum(body)%256])
+            return bytes([5]) + body + bytes([sum(body)%256])
         hours = frame((3000).to_bytes(4,"little"))
         self.assertEqual(p.decode_diagnostic("Lamp usage", hours), 3000)
         self.assertEqual(p.decode_diagnostic("Operating temperature", frame((297).to_bytes(4,"little"))),29.7)
@@ -57,6 +57,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(p.decode_diagnostic("Lamp usage",hours[:-1]+bytes([hours[-1]^1])))
         self.assertIsNone(p.decode_diagnostic("Lamp usage",frame(b"1")))
         self.assertIsNone(p.decode_diagnostic("Operating temperature",None))
+
+    def test_px749_hardware_responses(self):
+        for raw, expected in [
+            ("05 14 00 0a 00 00 00 11 01 00 00 00 00 00 00 30",27.3),
+            ("05 14 00 0a 00 00 00 0b 01 00 00 00 00 00 00 2a",26.7),
+            ("05 14 00 0a 00 00 00 0f 01 00 00 00 00 00 00 2e",27.1),
+        ]:
+            self.assertEqual(p.decode_diagnostic("Operating temperature",bytes.fromhex(raw)),expected)
+        self.assertEqual(p.decode(bytes.fromhex("05 14 00 03 00 00 00 e8 ff"),1,True),-24)
+        self.assertEqual(p.decode(bytes.fromhex("05 14 00 03 00 00 00 12 29")),18)
+        self.assertIsNone(p.decode(bytes.fromhex("00 14 00 00 00 14")))
 
 if __name__ == "__main__":
     unittest.main()
