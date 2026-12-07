@@ -5,6 +5,7 @@ from homeassistant.core import HomeAssistant # type: ignore
 
 from .const import DOMAIN
 from .media_player import ViewSonicProjector
+from .panel import async_refresh_panel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,6 +23,10 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     # Ensure async_forward_entry_setup is awaited
     await hass.config_entries.async_forward_entry_setups(config_entry, ["media_player", "binary_sensor", "select", "button", "sensor", "switch"])
 
+    try:
+        await async_refresh_panel(hass)
+    except Exception:
+        _LOGGER.exception('Unable to register ViewSonic control panel')
     config_entry.async_on_unload(config_entry.add_update_listener(async_reload_entry))
     return True
 
@@ -32,6 +37,10 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     
     if unload_ok:
         hass.data[DOMAIN].pop(config_entry.entry_id, None)
+        try:
+            await async_refresh_panel(hass)
+        except Exception:
+            _LOGGER.exception('Unable to refresh ViewSonic control panel')
 
     return unload_ok
 
