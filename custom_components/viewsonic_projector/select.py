@@ -8,7 +8,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         async_add_entities([ProjectorSelect(p, name, spec) for name,spec in MODES.items()])
 
 class ProjectorSelect(SelectEntity):
-    _attr_entity_registry_enabled_default = False
+    _attr_entity_registry_enabled_default = True
 
     def __init__(self, p, name, spec):
         self.p = p
