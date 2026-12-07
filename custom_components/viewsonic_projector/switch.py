@@ -26,7 +26,7 @@ class BlankSwitch(SwitchEntity):
             self._last_poll = None
             return
         now = time.monotonic()
-        if self.p._adjusting or (self._last_poll is not None and now - self._last_poll < (15 if self.p.dashboard_active else 60)):
+        if self.p._adjusting or (self._last_poll is not None and now - self._last_poll < (30 if self.p.dashboard_active else 120)):
             return
         self._last_poll = now
         value = decode(await self.p._send_command(query(0x12,9)))
