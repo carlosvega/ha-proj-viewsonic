@@ -3,7 +3,7 @@ from .const import DOMAIN
 from .protocol import LEVELS, KEYS, write
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    if entry.data.get("model") == "px749-4k":
+    if entry.options.get("model", entry.data.get("model")) == "px749-4k":
         p = hass.data[DOMAIN][entry.entry_id]["projector"]
         buttons = [ProjectorButton(p, f"{name} {direction}", write(g,c,v))
                    for name,(g,c,_,_) in LEVELS.items()
