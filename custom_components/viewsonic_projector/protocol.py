@@ -38,7 +38,7 @@ def diagnostic_payload(response):
     """Validate a data response without assuming a fixed payload size."""
     if not response or len(response) < 9:
         return None
-    if response[1:3] != b'\x14\x00' or response[4:7] != b'\x00\x00\x00':
+    if response[0] != 5 or response[1:3] != b'\x14\x00' or response[4:7] != b'\x00\x00\x00':
         return None
     if response[3] != len(response) - 6:
         return None
@@ -57,6 +57,8 @@ def decode_diagnostic(name, response):
         if ascii_value and all(32 <= x <= 126 for x in ascii_value):
             return ascii_value.decode("ascii")
         return "hex:" + payload.hex(" ")
+    if name == "Operating temperature" and len(payload) == 8 and payload[4:] == bytes(4):
+        payload = payload[:4]
     if len(payload) != 4:
         return None
     value = int.from_bytes(payload, "little")
