@@ -42,7 +42,7 @@ class ProjectorSensor(SensorEntity):
             self._last_poll = None
             return
         now = time.monotonic()
-        if self.p._adjusting or (self._last_poll is not None and now - self._last_poll < (15 if self.p.dashboard_active else 60)):
+        if self.p._adjusting or self.p._command_lock.locked() or (self._last_poll is not None and now - self._last_poll < (60 if self.p.dashboard_active else 120)):
             return
         self._last_poll = now
         g,c,size,signed = self.spec
@@ -79,7 +79,7 @@ class DiagnosticSensor(SensorEntity):
             self._attr_available = False
             self._last_attempt = None
             return
-        if self.p._adjusting:
+        if self.p._adjusting or self.p._command_lock.locked():
             return
         now = time.monotonic()
         if self._last_attempt is not None and now - self._last_attempt < self.interval:
